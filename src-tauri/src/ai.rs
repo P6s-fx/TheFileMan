@@ -1259,9 +1259,9 @@ mod tests {
         assert!(!g.visible(r"T:\Company\HR\offer.pdf"));
         assert!(!g.visible(r"T:\Company\HR"));
         assert!(!g.visible(r"C:\Windows\win.ini"));
-        assert!(!g.readable(Path::new(r"T:\Company\salary 2025.xlsx")));
-        assert!(!g.readable(Path::new(r"T:\Company\.env")));
-        assert!(g.readable(Path::new(r"T:\Company\GST.pdf")));
+        assert!(!g.readable(Path::new("T:/Company/salary 2025.xlsx")));
+        assert!(!g.readable(Path::new("T:/Company/.env")));
+        assert!(g.readable(Path::new("T:/Company/GST.pdf")));
     }
 
     #[test]

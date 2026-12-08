@@ -4,6 +4,12 @@ Notable changes to P6 File Manager. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+### Project
+- New README: animated app preview, pipeline diagram, and a contributor map with the initiator in the centre. The map redraws itself after every push to `main` (`scripts/contributors-map.mjs`, `Contributor map` workflow).
+
+### Fixed
+- The Rust tests now pass on Linux, so CI and the release build Linux installers again. The organiser also finds a new folder's parent the same way on every system.
+
 ## [0.7.0] - 2026-12-08
 
 First public release.

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="250" viewBox="0 0 960 250" role="img" aria-label="How P6 works: your folders are walked in parallel into a name index, text is extracted into a full-text index, and both feed search, AI chat and the organiser, which moves nothing until you approve">
+  <style>
+    .mono { font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, ui-monospace, monospace; }
+    .sans { font-family: 'Segoe UI', -apple-system, 'Helvetica Neue', Ubuntu, sans-serif; }
+    .wire { fill: none; stroke: #3d8bfd; stroke-width: 1.6; stroke-dasharray: 5 6; animation: flow 1.2s linear infinite; }
+    .wire.out { stroke: #f2b33d; }
+    @keyframes flow { to { stroke-dashoffset: -11; } }
+    @media (prefers-reduced-motion: reduce) { .wire { animation: none; } }
+  </style>
+  <rect width="960" height="250" rx="14" fill="#141416"/>
+  <rect x=".5" y=".5" width="959" height="249" rx="14" fill="none" stroke="#2a2a2f"/>
+  <text x="28" y="36" class="mono" font-size="13" fill="#8d8d96">PS C:\&gt; <tspan fill="#e9e9ec">p6 explain --pipeline</tspan></text>
+
+  <!-- wires -->
+  <path class="wire" d="M168 140H198"/>
+  <path class="wire" d="M338 140H368"/>
+  <path class="wire" d="M508 140H538"/>
+  <path class="wire out" d="M678 140C708 140 708 82 738 82"/>
+  <path class="wire out" d="M678 140H738"/>
+  <path class="wire out" d="M678 140C708 140 708 198 738 198"/>
+
+  <g class="sans">
+    <!-- inputs -->
+    <rect x="28" y="108" width="140" height="64" rx="10" fill="#1f1f23" stroke="#2a2a2f"/>
+    <path d="M44 124h9l2.5 3H66v14H44z" fill="#f2b33d"/>
+    <text x="74" y="137" font-size="13.5" font-weight="600" fill="#e9e9ec">Your folders</text>
+    <text x="44" y="160" class="mono" font-size="10.5" fill="#8d8d96">drives you choose</text>
+
+    <rect x="198" y="108" width="140" height="64" rx="10" fill="#1f1f23" stroke="#2a2a2f"/>
+    <text x="214" y="137" font-size="13.5" font-weight="600" fill="#e9e9ec">Walk</text>
+    <text x="214" y="160" class="mono" font-size="10.5" fill="#8d8d96">parallel · rayon</text>
+
+    <rect x="368" y="108" width="140" height="64" rx="10" fill="#1f1f23" stroke="#3d8bfd"/>
+    <text x="384" y="137" font-size="13.5" font-weight="600" fill="#e9e9ec">Name index</text>
+    <text x="384" y="160" class="mono" font-size="10.5" fill="#8d8d96">only new · changed</text>
+
+    <rect x="538" y="108" width="140" height="64" rx="10" fill="#1f1f23" stroke="#3d8bfd"/>
+    <text x="554" y="137" font-size="13.5" font-weight="600" fill="#e9e9ec">Text index</text>
+    <text x="554" y="160" class="mono" font-size="10.5" fill="#8d8d96">PDF · Word · Excel</text>
+
+    <!-- outputs -->
+    <rect x="738" y="56" width="194" height="52" rx="10" fill="#1f1f23" stroke="#f2b33d"/>
+    <text x="754" y="78" font-size="13.5" font-weight="600" fill="#e9e9ec">Search</text>
+    <text x="754" y="96" class="mono" font-size="10.5" fill="#8d8d96">~8 ms on 500k files</text>
+
+    <rect x="738" y="114" width="194" height="52" rx="10" fill="#1f1f23" stroke="#f2b33d"/>
+    <text x="754" y="136" font-size="13.5" font-weight="600" fill="#e9e9ec">AI chat</text>
+    <text x="754" y="154" class="mono" font-size="10.5" fill="#8d8d96">read-only · cites real paths</text>
+
+    <rect x="738" y="172" width="194" height="52" rx="10" fill="#1f1f23" stroke="#f2b33d"/>
+    <text x="754" y="194" font-size="13.5" font-weight="600" fill="#e9e9ec">Organise</text>
+    <text x="754" y="212" class="mono" font-size="10.5" fill="#8d8d96">you approve · undo any move</text>
+  </g>
+  <text x="28" y="230" class="mono" font-size="11" fill="#8d8d96">everything above runs on your computer · a local model keeps even the AI offline</text>
+</svg>

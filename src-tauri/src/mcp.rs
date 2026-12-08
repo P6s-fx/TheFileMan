@@ -141,7 +141,9 @@ mod tests {
         assert_eq!(names, ["search", "read", "list_folder", "index_stats"]);
         let bad = s.handle(&json!({"jsonrpc":"2.0","id":3,"method":"files/delete"})).unwrap();
         assert_eq!(bad["error"]["code"], -32601);
-        let out = s.handle(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read","arguments":{"path":"C:\\Windows\\win.ini"}}})).unwrap();
+        // A real absolute path outside any indexed folder, on either system.
+        let outside = if cfg!(windows) { r"C:\Windows\win.ini" } else { "/etc/passwd" };
+        let out = s.handle(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read","arguments":{"path":outside}}})).unwrap();
         assert!(out["result"]["content"][0]["text"].as_str().unwrap().contains("Not available"));
     }
 }

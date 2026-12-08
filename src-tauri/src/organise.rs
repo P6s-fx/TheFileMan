@@ -255,7 +255,8 @@ pub fn resolve_folder(rel_folder: &str, library: &str, inbox: &str, folders: &[S
         return Some((existing.clone(), false));
     }
     // One new level under an existing folder (or directly under the library).
-    let parent = Path::new(&joined).parent()?.to_string_lossy().to_string();
+    // Split on the separator chosen above, so a Windows-style library also works off Windows.
+    let parent = joined.rsplit_once(sep)?.0.to_string();
     let parent_ok = names::key(&parent).trim_end_matches('/') == names::key(library).trim_end_matches('/') || folders.iter().any(|f| names::key(f) == names::key(&parent));
     parent_ok.then_some((joined, true))
 }
