@@ -1,0 +1,260 @@
+// Typed wrappers around the Rust commands (src-tauri/src/lib.rs).
+import { invoke } from '@tauri-apps/api/core';
+
+export interface Entry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  modified: number;
+  ext: string;
+  hidden: boolean;
+}
+
+export interface Place {
+  name: string;
+  path: string;
+  kind: 'drive' | 'home' | 'folder';
+}
+
+export interface Transfer {
+  from: string;
+  to: string;
+}
+
+export interface ShellInfo {
+  id: string;
+  name: string;
+  short: string;
+}
+
+export interface ArchiveListing {
+  entries: { name: string; size: number; is_dir: boolean }[];
+  truncated: boolean;
+}
+export interface TextView {
+  text: string;
+  truncated: boolean;
+  binary: boolean;
+}
+export interface Sheet {
+  name: string;
+  rows: string[][];
+  truncated: boolean;
+}
+
+export interface RootStatus {
+  path: string;
+  files: number;
+  folders: number;
+  bytes: number;
+  content_docs: number;
+  last_indexed: number;
+  state: 'queued' | 'names' | 'content' | 'idle' | 'missing';
+}
+export interface IndexProgress {
+  root: string;
+  phase: 'names' | 'content';
+  done: number;
+  total: number;
+  current: string;
+  rate: number;
+  paused: boolean;
+}
+export interface IndexStatus {
+  roots: RootStatus[];
+  progress: IndexProgress | null;
+  paused: boolean;
+  total_names: number;
+  total_docs: number;
+  content_available: boolean;
+  exclude: string[];
+  sensitive: string[];
+  include_hidden: boolean;
+  builtin_excludes: string[];
+  private: string[];
+}
+export interface NameHit {
+  path: string;
+  name: string;
+  is_dir: boolean;
+  size: number;
+  modified: number;
+  score: number;
+}
+export interface ContentHit {
+  path: string;
+  name: string;
+  score: number;
+  snippet: string;
+  highlights: [number, number][];
+  modified: number;
+}
+
+/** An installed code editor (B7). */
+export interface EditorInfo {
+  id: string;
+  name: string;
+}
+
+export interface AiProvider {
+  id: string;
+  preset: string;
+  name: string;
+  base_url: string;
+  model: string;
+  /** Pick and switch models automatically from the provider's live list. */
+  auto: boolean;
+}
+
+export interface AiPreset {
+  id: string;
+  name: string;
+  base_url: string;
+  model: string;
+  needs_key: boolean;
+  warn: string;
+}
+
+export interface AiConfigView {
+  providers: (AiProvider & { has_key: boolean; local: boolean; models: number; checked_at: number })[];
+  active: string;
+  fallback: boolean;
+  presets: AiPreset[];
+}
+
+export interface AiTest {
+  ok: boolean;
+  message: string;
+  models: string[];
+  tools: boolean;
+}
+
+export interface AiSent {
+  provider: string;
+  model: string;
+  host: string;
+  local: boolean;
+  question_chars: number;
+  history_turns: number;
+  items: { what: string; paths: string[]; chars: number }[];
+}
+
+export interface AiCited {
+  path: string;
+  exists: boolean;
+  is_dir: boolean;
+}
+
+export interface AiAnswer {
+  text: string;
+  cited: AiCited[];
+  sent: AiSent[];
+  mode: 'tools' | 'retrieval';
+}
+
+export interface PlanRow {
+  from: string;
+  name: string;
+  to_folder: string;
+  reason: string;
+  confidence: number;
+  source: 'similar' | 'ai' | 'none';
+  review: boolean;
+  new_folder: boolean;
+}
+
+export interface OrgPlan {
+  inbox: string;
+  library: string;
+  rows: PlanRow[];
+  folders: string[];
+  sent: AiSent | null;
+  note: string;
+}
+
+export interface OrgBatch {
+  id: string;
+  at: number;
+  inbox: string;
+  library: string;
+  items: { from: string; to: string; undone: boolean }[];
+  failed: [string, string][];
+}
+
+export const api = {
+  places: () => invoke<Place[]>('places'),
+  listDir: (path: string, showHidden: boolean) => invoke<Entry[]>('list_dir', { path, showHidden }),
+  listSubdirs: (path: string, showHidden: boolean) =>
+    invoke<Entry[]>('list_subdirs', { path, showHidden }),
+  stat: (path: string) => invoke<Entry>('stat', { path }),
+  isProtected: (path: string) => invoke<boolean>('is_protected', { path }),
+  createFolder: (parent: string, name: string) => invoke<Entry>('create_folder', { parent, name }),
+  createFile: (parent: string, name: string) => invoke<Entry>('create_file', { parent, name }),
+  rename: (path: string, newName: string) => invoke<Entry>('rename', { path, newName }),
+  delete: (paths: string[], permanent: boolean, force = false) =>
+    invoke<void>('delete', { paths, permanent, force }),
+  transfer: (paths: string[], dest: string, isMove: boolean, force = false) =>
+    invoke<Transfer[]>('transfer', { paths, dest, isMove, force }),
+  openPath: (path: string) => invoke<void>('open_path', { path }),
+  openWith: (path: string) => invoke<void>('open_with', { path }),
+  revealPath: (path: string) => invoke<void>('reveal_path', { path }),
+  watchDir: (path: string) => invoke<void>('watch_dir', { path }),
+  platform: () => invoke<string>('platform'),
+  /** Hand files to the OS drag loop; resolves when dropped or cancelled. */
+  dragOut: (paths: string[]) => invoke<'copy' | 'move' | 'link' | 'cancelled'>('drag_out', { paths }),
+  extract: (path: string, dest: string | null, force = false) => invoke<number>('extract', { path, dest, force }),
+  compress: (paths: string[], force = false) => invoke<number>('compress', { paths, force }),
+  archiveList: (path: string) => invoke<ArchiveListing>('archive_list', { path }),
+  jobCancel: (id: number) => invoke<void>('job_cancel', { id }),
+  viewOpen: (path: string) => invoke<string>('view_open', { path }),
+  viewClose: () => invoke<void>('view_close'),
+  viewText: (path: string) => invoke<TextView>('view_text', { path }),
+  viewSheets: (path: string) => invoke<Sheet[]>('view_sheets', { path }),
+  viewDoc: (path: string) => invoke<{ pages: string[] }>('view_doc', { path }),
+  indexStatus: () => invoke<IndexStatus>('index_status'),
+  indexAddRoot: (path: string) => invoke<void>('index_add_root', { path }),
+  indexRemoveRoot: (path: string) => invoke<void>('index_remove_root', { path }),
+  indexRescan: (path: string) => invoke<void>('index_rescan', { path }),
+  indexPause: (paused: boolean) => invoke<void>('index_pause', { paused }),
+  indexCancel: () => invoke<void>('index_cancel'),
+  indexSettingsSet: (exclude: string[], sensitive: string[], includeHidden: boolean) =>
+    invoke<void>('index_settings_set', { exclude, sensitive, includeHidden }),
+  indexPrivateSet: (folders: string[]) => invoke<void>('index_private_set', { folders }),
+  aiGetConfig: () => invoke<AiConfigView>('ai_get_config'),
+  aiSetConfig: (config: { providers: AiProvider[]; active: string; fallback: boolean }) => invoke<void>('ai_set_config', { config }),
+  aiSetKey: (id: string, key: string) => invoke<string>('ai_set_key', { id, key }),
+  aiRefreshModels: (id: string) => invoke<string[]>('ai_refresh_models', { id }),
+  aiTest: (id: string) => invoke<AiTest>('ai_test', { id }),
+  aiChat: (history: { role: string; content: string }[], question: string, folder: string | null) =>
+    invoke<AiAnswer>('ai_chat', { history, question, folder }),
+  aiStop: () => invoke<void>('ai_stop'),
+  aiHistoryGet: () => invoke<unknown>('ai_history_get'),
+  aiHistorySet: (history: unknown) => invoke<void>('ai_history_set', { history }),
+  orgPlan: (inbox: string, library: string, useAi: boolean) => invoke<OrgPlan>('org_plan', { inbox, library, useAi }),
+  orgExecute: (inbox: string, library: string, rows: { from: string; to_folder: string }[]) =>
+    invoke<OrgBatch>('org_execute', { inbox, library, rows }),
+  orgJournal: () => invoke<OrgBatch[]>('org_journal'),
+  orgUndo: (id: string, item: number | null) => invoke<[number, string[]]>('org_undo', { id, item }),
+  startupPath: () => invoke<string | null>('startup_path'),
+  mcpCommand: () => invoke<string>('mcp_command'),
+  windowNew: (path: string) => invoke<void>('window_new', { path }),
+  windowStart: () => invoke<string | null>('window_start'),
+  tabDrop: (path: string, x: number, y: number, lastTab: boolean) => invoke<'moved' | 'new' | 'none'>('tab_drop', { path, x, y, lastTab }),
+  editorsList: () => invoke<EditorInfo[]>('editors_list'),
+  editorOpen: (id: string, path: string) => invoke<void>('editor_open', { id, path }),
+  searchNames: (query: string, scope: string | null, limit = 200) =>
+    invoke<NameHit[]>('search_names', { query, scope, limit }),
+  searchContent: (query: string, scope: string | null, limit = 50) =>
+    invoke<ContentHit[]>('search_content', { query, scope, limit }),
+  listShells: () => invoke<ShellInfo[]>('list_shells'),
+  ptyOpen: (cwd: string, cols: number, rows: number, shell?: string) =>
+    invoke<{ id: number; shell: ShellInfo }>('pty_open', { cwd, cols, rows, shell: shell || null }),
+  ptyWrite: (id: number, data: string) => invoke<void>('pty_write', { id, data }),
+  ptyResize: (id: number, cols: number, rows: number) => invoke<void>('pty_resize', { id, cols, rows }),
+  ptyClose: (id: number) => invoke<void>('pty_close', { id }),
+};
+
+/** Errors from Rust arrive as strings; normalise anything else. */
+export const errText = (e: unknown): string =>
+  typeof e === 'string' ? e : e instanceof Error ? e.message : JSON.stringify(e);

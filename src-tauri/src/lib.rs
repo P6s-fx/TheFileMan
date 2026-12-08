@@ -1,0 +1,678 @@
+//! P6 File Manager core. See docs/03-ARCHITECTURE.md.
+//! Commands here are a thin, validating layer over the modules; the UI is treated
+//! as untrusted input (docs/05-SECURITY.md S2.4).
+
+mod ai;
+mod archive;
+mod content;
+mod dragout;
+mod editors;
+mod extract;
+mod fsops;
+mod indexer;
+mod jobs;
+mod mcp;
+mod names;
+mod organise;
+mod pty;
+mod viewer;
+mod watch;
+mod windows;
+
+use std::path::Path;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+type Res<T> = Result<T, String>;
+
+/// Paths from the UI must be absolute; reject anything else early.
+fn abs(path: &str) -> Res<&str> {
+    let p = Path::new(path);
+    if path.is_empty() || !p.is_absolute() || path.contains('\0') {
+        return Err(format!("Invalid path: {}", path));
+    }
+    Ok(path)
+}
+
+fn abs_all(paths: &[String]) -> Res<()> {
+    if paths.is_empty() {
+        return Err("Nothing selected".into());
+    }
+    if paths.len() > 100_000 {
+        return Err("Too many items".into());
+    }
+    paths.iter().try_for_each(|p| abs(p).map(|_| ()))
+}
+
+/// Run blocking file-system work off the async runtime.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+}
+
+// ── Files ───────────────────────────────────────────────────────────────────
+
+#[tauri::command]
+fn places() -> Vec<fsops::Place> {
+    fsops::places()
+}
+
+#[tauri::command]
+async fn list_dir(path: String, show_hidden: bool) -> Res<Vec<fsops::Entry>> {
+    abs(&path)?;
+    blocking(move || fsops::list_dir(&path, show_hidden)).await
+}
+
+#[tauri::command]
+async fn list_subdirs(path: String, show_hidden: bool) -> Res<Vec<fsops::Entry>> {
+    abs(&path)?;
+    blocking(move || fsops::list_subdirs(&path, show_hidden)).await
+}
+
+#[tauri::command]
+fn stat(path: String) -> Res<fsops::Entry> {
+    abs(&path)?;
+    fsops::entry_for(Path::new(&path)).ok_or_else(|| format!("Not found: {}", path))
+}
+
+#[tauri::command]
+fn is_protected(path: String) -> bool {
+    fsops::is_protected(Path::new(&path))
+}
+
+#[tauri::command]
+async fn create_folder(parent: String, name: String) -> Res<fsops::Entry> {
+    abs(&parent)?;
+    blocking(move || fsops::create_folder(&parent, &name)).await
+}
+
+#[tauri::command]
+async fn create_file(parent: String, name: String) -> Res<fsops::Entry> {
+    abs(&parent)?;
+    blocking(move || fsops::create_file(&parent, &name)).await
+}
+
+#[tauri::command]
+async fn rename(path: String, new_name: String) -> Res<fsops::Entry> {
+    abs(&path)?;
+    blocking(move || fsops::rename(&path, &new_name)).await
+}
+
+#[tauri::command]
+async fn delete(paths: Vec<String>, permanent: bool, force: bool) -> Res<()> {
+    abs_all(&paths)?;
+    blocking(move || fsops::delete(&paths, permanent, force)).await
+}
+
+#[tauri::command]
+async fn transfer(paths: Vec<String>, dest: String, is_move: bool, force: bool) -> Res<Vec<fsops::Transfer>> {
+    abs_all(&paths)?;
+    abs(&dest)?;
+    blocking(move || fsops::transfer(&paths, &dest, is_move, force)).await
+}
+
+#[tauri::command]
+fn open_path(path: String) -> Res<()> {
+    abs(&path)?;
+    tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_with(path: String) -> Res<()> {
+    abs(&path)?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("rundll32.exe").arg("shell32.dll,OpenAs_RunDLL").arg(&path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("\"Open with\" is not available on this system yet".into())
+    }
+}
+
+#[tauri::command]
+fn reveal_path(path: String) -> Res<()> {
+    abs(&path)?;
+    tauri_plugin_opener::reveal_item_in_dir(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn watch_dir(app: AppHandle, window: tauri::Window, w: State<'_, watch::DirWatch>, path: String) -> Res<()> {
+    abs(&path)?;
+    w.watch(app, window.label(), &path)
+}
+
+#[tauri::command]
+fn platform() -> &'static str {
+    std::env::consts::OS
+}
+
+/// Drag the given files out of P6 into another app. Resolves when the user drops
+/// or cancels. Moves are refused for protected locations (S3).
+#[tauri::command]
+async fn drag_out(window: tauri::WebviewWindow, paths: Vec<String>) -> Res<dragout::DragResult> {
+    abs_all(&paths)?;
+    let paths: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+    if let Some(p) = paths.iter().find(|p| !p.exists()) {
+        return Err(format!("Not found: {}", p.display()));
+    }
+    let allow_move = !paths.iter().any(|p| fsops::is_protected(p) || p.parent().is_some_and(fsops::is_protected));
+    #[cfg(windows)]
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    #[cfg(not(windows))]
+    let hwnd = 0isize;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            let _ = tx.send(dragout::start(hwnd, &paths, allow_move));
+        })
+        .map_err(|e| e.to_string())?;
+    rx.await.map_err(|e| e.to_string())?
+}
+
+// ── Index + search ──────────────────────────────────────────────────────────
+
+type Idx<'a> = State<'a, Arc<indexer::Indexer>>;
+
+#[tauri::command]
+fn index_status(idx: Idx<'_>) -> indexer::Status {
+    idx.status()
+}
+
+#[tauri::command]
+fn index_add_root(idx: Idx<'_>, path: String) -> Res<()> {
+    abs(&path)?;
+    idx.add_root(&path)
+}
+
+#[tauri::command]
+fn index_remove_root(idx: Idx<'_>, path: String) -> Res<()> {
+    abs(&path)?;
+    let idx = idx.inner().clone();
+    // Removal touches the whole index; keep it off the IPC thread.
+    std::thread::spawn(move || idx.remove_root(&path));
+    Ok(())
+}
+
+#[tauri::command]
+fn index_rescan(idx: Idx<'_>, path: String) -> Res<()> {
+    abs(&path)?;
+    idx.rescan(&path)
+}
+
+#[tauri::command]
+fn index_pause(idx: Idx<'_>, paused: bool) {
+    idx.set_paused(paused)
+}
+
+#[tauri::command]
+fn index_cancel(idx: Idx<'_>) {
+    idx.cancel()
+}
+
+#[tauri::command]
+fn index_settings_set(idx: Idx<'_>, exclude: Vec<String>, sensitive: Vec<String>, include_hidden: bool) {
+    idx.update_settings(exclude, sensitive, include_hidden)
+}
+
+#[tauri::command]
+async fn search_names(idx: Idx<'_>, query: String, scope: Option<String>, limit: Option<usize>) -> Res<Vec<names::Hit>> {
+    if query.len() > 500 {
+        return Err("Query too long".into());
+    }
+    let idx = idx.inner().clone();
+    blocking(move || {
+        let q = names::Query::parse(&query);
+        Ok(idx.names.read().search(&q, scope.as_deref(), limit.unwrap_or(200).min(2000)))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn search_content(idx: Idx<'_>, query: String, scope: Option<String>, limit: Option<usize>) -> Res<Vec<content::ContentHit>> {
+    if query.len() > 500 {
+        return Err("Query too long".into());
+    }
+    let idx = idx.inner().clone();
+    blocking(move || match &idx.content {
+        Some(c) => c.search(&query, scope.as_deref(), limit.unwrap_or(50).min(500)).map_err(|e| e.to_string()),
+        None => Ok(vec![]),
+    })
+    .await
+}
+
+#[tauri::command]
+fn index_private_set(idx: Idx<'_>, folders: Vec<String>) {
+    idx.set_private(folders)
+}
+
+// ── AI (docs/05-SECURITY.md S4–S6) ──────────────────────────────────────────
+
+type AiState<'a> = State<'a, Arc<ai::Ai>>;
+
+#[tauri::command]
+fn ai_get_config(ai: AiState<'_>) -> ai::ConfigView {
+    ai.config()
+}
+
+#[tauri::command]
+fn ai_set_config(ai: AiState<'_>, config: ai::AiConfig) -> Res<()> {
+    ai.set_config(config)
+}
+
+/// Write-only: the key goes to the OS keychain and never comes back. Saving
+/// a key checks the provider's models at once and picks one (auto mode).
+#[tauri::command]
+async fn ai_set_key(ai: AiState<'_>, id: String, key: String) -> Res<String> {
+    let clearing = key.trim().is_empty();
+    let id2 = id.clone();
+    blocking(move || ai::set_key(&id2, &key)).await?;
+    if clearing {
+        return Ok("Key removed.".into());
+    }
+    Ok(ai.inner().clone().key_saved(&id).await)
+}
+
+/// Re-check every provider's model list now (Settings → AI "Check models").
+#[tauri::command]
+async fn ai_refresh_models(ai: AiState<'_>, id: String) -> Res<Vec<String>> {
+    ai.inner().clone().refresh_models(&id).await.map(|(m, _)| m)
+}
+
+#[tauri::command]
+async fn ai_test(ai: AiState<'_>, id: String) -> Res<ai::TestResult> {
+    Ok(ai.inner().clone().test(&id).await)
+}
+
+#[tauri::command]
+async fn ai_chat(app: AppHandle, ai: AiState<'_>, idx: Idx<'_>, history: Vec<ai::Turn>, question: String, folder: Option<String>) -> Res<ai::Answer> {
+    if history.len() > 500 {
+        return Err("History too long".into());
+    }
+    let (ai, idx) = (ai.inner().clone(), idx.inner().clone());
+    ai.chat(&app, idx, history, question, folder).await
+}
+
+#[tauri::command]
+fn ai_stop(ai: AiState<'_>) {
+    ai.stop()
+}
+
+#[tauri::command]
+fn ai_history_get(ai: AiState<'_>) -> serde_json::Value {
+    ai.history_get()
+}
+
+#[tauri::command]
+fn ai_history_set(ai: AiState<'_>, history: serde_json::Value) -> Res<()> {
+    ai.history_set(history)
+}
+
+// ── Organiser (docs/02-FEATURES.md B2) ──────────────────────────────────────
+
+#[tauri::command]
+async fn org_plan(app: AppHandle, ai: AiState<'_>, idx: Idx<'_>, inbox: String, library: String, use_ai: bool) -> Res<organise::Plan> {
+    abs(&inbox)?;
+    abs(&library)?;
+    let (ai, idx) = (ai.inner().clone(), idx.inner().clone());
+    organise::plan(&ai, idx, inbox, library, use_ai, |done, total| {
+        let _ = app.emit("org-progress", serde_json::json!({"done": done, "total": total}));
+    })
+    .await
+}
+
+/// Runs only after the user clicks Move in the plan table; every row is re-validated.
+#[tauri::command]
+async fn org_execute(idx: Idx<'_>, inbox: String, library: String, rows: Vec<organise::ExecRow>) -> Res<organise::Batch> {
+    abs(&inbox)?;
+    abs(&library)?;
+    let s = idx.settings();
+    blocking(move || organise::execute(rows, &inbox, &library, &s)).await
+}
+
+#[tauri::command]
+fn org_journal() -> Vec<organise::Batch> {
+    organise::journal(50)
+}
+
+#[tauri::command]
+async fn org_undo(id: String, item: Option<usize>) -> Res<(usize, Vec<String>)> {
+    blocking(move || organise::undo(&id, item)).await
+}
+
+// ── Archives ────────────────────────────────────────────────────────────────
+
+/// Extract an archive. `dest` = None → a new folder next to it named after the
+/// archive ("Extract here"). Returns a job id; progress comes as events.
+#[tauri::command]
+fn extract(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, path: String, dest: Option<String>, force: bool) -> Res<u32> {
+    abs(&path)?;
+    let src = std::path::PathBuf::from(&path);
+    archive::kind_of(&src).ok_or("Not a supported archive")?;
+    if !src.is_file() {
+        return Err(format!("Not found: {}", path));
+    }
+    let (dest, created) = match dest {
+        Some(d) => {
+            abs(&d)?;
+            let d = std::path::PathBuf::from(d);
+            if !d.is_dir() {
+                return Err(format!("Not a folder: {}", d.display()));
+            }
+            (d, false)
+        }
+        None => {
+            let parent = src.parent().ok_or("No parent folder")?;
+            fsops::guard_writable(parent, force)?;
+            // Create the folder now, so two extractions started together never share it.
+            let mut d = fsops::unique_path(parent, &archive::base_name(&src));
+            while let Err(e) = std::fs::create_dir(&d) {
+                if e.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(fsops::friendly(e, &d));
+                }
+                d = fsops::unique_path(parent, &archive::base_name(&src));
+            }
+            (d, true)
+        }
+    };
+    fsops::guard_writable(&dest, force)?;
+    Ok(jobs.inner().spawn(app, move |cancel, progress| {
+        let ctl = archive::Ctl { cancel, progress };
+        match archive::extract(&src, &dest, &ctl) {
+            Ok(r) => {
+                let mut msg = format!("Extracted {} items to {}", r.files, fsops::to_string(&dest));
+                if !r.skipped.is_empty() {
+                    msg.push_str(&format!(" ({} unsafe entries skipped)", r.skipped.len()));
+                }
+                Ok((msg, Some(r.dest)))
+            }
+            Err(e) => {
+                if created && e == "Cancelled" {
+                    let _ = std::fs::remove_dir_all(&dest); // our own fresh folder
+                }
+                Err(e)
+            }
+        }
+    }))
+}
+
+/// Compress the given items into a new ZIP next to the first one.
+#[tauri::command]
+fn compress(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, paths: Vec<String>, force: bool) -> Res<u32> {
+    abs_all(&paths)?;
+    let items: Vec<std::path::PathBuf> = paths.iter().map(Into::into).collect();
+    let first = &items[0];
+    let parent = first.parent().ok_or("No parent folder")?.to_path_buf();
+    let stem = if first.is_dir() { first.file_name().map(|s| s.to_string_lossy().to_string()) } else { first.file_stem().map(|s| s.to_string_lossy().to_string()) }
+        .unwrap_or_else(|| "Archive".into());
+    let out = fsops::unique_path(&parent, &format!("{}.zip", stem));
+    fsops::guard_writable(&out, force)?;
+    Ok(jobs.inner().spawn(app, move |cancel, progress| {
+        let ctl = archive::Ctl { cancel, progress };
+        archive::compress_zip(&items, &out, &ctl)?;
+        Ok((format!("Created {}", fsops::to_string(&out)), Some(fsops::to_string(&out))))
+    }))
+}
+
+#[tauri::command]
+async fn archive_list(path: String) -> Res<archive::Listing> {
+    abs(&path)?;
+    blocking(move || archive::list(Path::new(&path))).await
+}
+
+#[tauri::command]
+fn job_cancel(jobs: State<'_, Arc<jobs::Jobs>>, id: u32) {
+    jobs.cancel(id)
+}
+
+// ── Viewer ──────────────────────────────────────────────────────────────────
+
+const VIEW_BASE: &str = if cfg!(windows) { "http://p6view.localhost/" } else { "p6view://localhost/" };
+
+/// Issue a viewer URL for one file the user chose to preview.
+#[tauri::command]
+fn view_open(tokens: State<'_, Arc<viewer::Tokens>>, path: String) -> Res<String> {
+    abs(&path)?;
+    let p = std::path::PathBuf::from(&path);
+    if !p.is_file() {
+        return Err(format!("Not found: {}", path));
+    }
+    Ok(format!("{}{}", VIEW_BASE, tokens.issue(p)?))
+}
+
+#[tauri::command]
+fn view_close(tokens: State<'_, Arc<viewer::Tokens>>) {
+    tokens.revoke_all()
+}
+
+#[tauri::command]
+async fn view_text(path: String) -> Res<viewer::TextView> {
+    abs(&path)?;
+    blocking(move || viewer::text(Path::new(&path))).await
+}
+
+#[tauri::command]
+async fn view_sheets(path: String) -> Res<Vec<viewer::Sheet>> {
+    abs(&path)?;
+    blocking(move || viewer::sheets(Path::new(&path))).await
+}
+
+#[tauri::command]
+async fn view_doc(path: String) -> Res<viewer::DocView> {
+    abs(&path)?;
+    blocking(move || viewer::document(Path::new(&path))).await
+}
+
+// ── Terminal ────────────────────────────────────────────────────────────────
+
+#[tauri::command]
+fn pty_open(app: AppHandle, window: tauri::Window, ptys: State<'_, Arc<pty::Ptys>>, cwd: String, cols: u16, rows: u16, shell: Option<String>) -> Res<pty::Opened> {
+    abs(&cwd)?;
+    let opened = ptys.inner().open(app, &cwd, cols, rows, shell.as_deref())?;
+    ptys.set_owner(opened.id, window.label());
+    Ok(opened)
+}
+
+#[tauri::command]
+fn list_shells() -> Vec<pty::ShellInfo> {
+    pty::shells()
+}
+
+#[tauri::command]
+fn pty_write(ptys: State<'_, Arc<pty::Ptys>>, id: u32, data: String) -> Res<()> {
+    ptys.write(id, &data)
+}
+
+#[tauri::command]
+fn pty_resize(ptys: State<'_, Arc<pty::Ptys>>, id: u32, cols: u16, rows: u16) -> Res<()> {
+    ptys.resize(id, cols, rows)
+}
+
+#[tauri::command]
+fn pty_close(ptys: State<'_, Arc<pty::Ptys>>, id: u32) {
+    ptys.close(id)
+}
+
+/// First argument that names an existing folder (`p6 D:\Work`), made absolute.
+fn folder_arg(argv: &[String], cwd: Option<&str>) -> Option<String> {
+    argv.iter().skip(1).filter(|a| !a.starts_with("--")).find_map(|a| {
+        let p = Path::new(a);
+        let p = if p.is_absolute() { p.to_path_buf() } else { Path::new(cwd?).join(p) };
+        p.is_dir().then(|| p.to_string_lossy().to_string())
+    })
+}
+
+/// Folder passed on the command line at startup, if any.
+#[tauri::command]
+fn startup_path() -> Option<String> {
+    let cwd = std::env::current_dir().ok().map(|c| c.to_string_lossy().to_string());
+    folder_arg(&std::env::args().collect::<Vec<_>>(), cwd.as_deref())
+}
+
+/// `p6 --mcp`: stdio MCP server for Claude Code / Claude Desktop (no window).
+pub fn mcp_main() {
+    mcp::serve()
+}
+
+/// The command line to register P6 as an MCP server.
+/// New window showing `path`, offset from the window that asked (B8).
+/// Async on purpose: building a window inside a synchronous command deadlocks on Windows.
+#[tauri::command]
+async fn window_new(app: AppHandle, window: tauri::Window, w: State<'_, windows::Windows>, path: String) -> Res<()> {
+    abs(&path)?;
+    let at = window.outer_position().ok().map(|p| (p.x + 32, p.y + 32));
+    w.open(&app, &path, at).map(drop)
+}
+
+/// The folder this window was opened for, if any (asked once at start-up).
+#[tauri::command]
+fn window_start(window: tauri::Window, w: State<'_, windows::Windows>) -> Option<String> {
+    w.take_start(window.label())
+}
+
+/// A tab was dragged out of this window and released at physical screen point (x, y).
+#[tauri::command]
+async fn tab_drop(app: AppHandle, window: tauri::Window, w: State<'_, windows::Windows>, path: String, x: i32, y: i32, last_tab: bool) -> Res<&'static str> {
+    abs(&path)?;
+    w.drop_tab(&app, window.label(), &path, x, y, last_tab)
+}
+
+#[tauri::command]
+fn editors_list() -> Vec<editors::Editor> {
+    editors::list()
+}
+
+#[tauri::command]
+async fn editor_open(id: String, path: String) -> Res<()> {
+    tauri::async_runtime::spawn_blocking(move || editors::open(&id, &path)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn mcp_command() -> Res<String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(exe.to_string_lossy().to_string())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        // Must be first: a second launch hands its folder argument to the running
+        // window instead of starting a second indexer on the same index files.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            let Some(w) = windows::target_window(app) else { return };
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+            if let Some(dir) = folder_arg(&argv, Some(&cwd)) {
+                let _ = app.emit_to(w.label(), "open-path", dir);
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Arc::new(pty::Ptys::default()))
+        .manage(Arc::new(jobs::Jobs::default()))
+        .manage(Arc::new(viewer::Tokens::default()))
+        .manage(Arc::new(ai::Ai::new()))
+        .setup(|app| {
+            // AI: let it notify the UI, and keep model lists fresh (every 6 h).
+            let ai = app.state::<Arc<ai::Ai>>().inner().clone();
+            ai.attach(app.handle().clone());
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                loop {
+                    ai.refresh_stale().await;
+                    tokio::time::sleep(std::time::Duration::from_secs(30 * 60)).await;
+                }
+            });
+            let idx = indexer::Indexer::new();
+            idx.start(app.handle().clone());
+            app.manage(idx);
+            Ok(())
+        })
+        .register_asynchronous_uri_scheme_protocol("p6view", |ctx, req, responder| {
+            let tokens = ctx.app_handle().state::<Arc<viewer::Tokens>>().inner().clone();
+            std::thread::spawn(move || responder.respond(viewer::serve(&tokens, &req)));
+        })
+        .manage(watch::DirWatch::default())
+        .manage(windows::Windows::default())
+        .invoke_handler(tauri::generate_handler![
+            places,
+            list_dir,
+            list_subdirs,
+            stat,
+            is_protected,
+            create_folder,
+            create_file,
+            rename,
+            delete,
+            transfer,
+            open_path,
+            open_with,
+            reveal_path,
+            watch_dir,
+            platform,
+            drag_out,
+            extract,
+            compress,
+            archive_list,
+            job_cancel,
+            index_status,
+            index_add_root,
+            index_remove_root,
+            index_rescan,
+            index_pause,
+            index_cancel,
+            index_settings_set,
+            index_private_set,
+            ai_get_config,
+            ai_set_config,
+            ai_set_key,
+            ai_test,
+            ai_refresh_models,
+            editors_list,
+            window_new,
+            window_start,
+            tab_drop,
+            editor_open,
+            ai_chat,
+            ai_stop,
+            ai_history_get,
+            ai_history_set,
+            org_plan,
+            org_execute,
+            org_journal,
+            org_undo,
+            mcp_command,
+            startup_path,
+            search_names,
+            search_content,
+            view_open,
+            view_close,
+            view_text,
+            view_sheets,
+            view_doc,
+            list_shells,
+            pty_open,
+            pty_write,
+            pty_resize,
+            pty_close,
+        ])
+        .on_window_event(|window, event| {
+            match event {
+                tauri::WindowEvent::Focused(true) => window.state::<windows::Windows>().focused(window.label()),
+                tauri::WindowEvent::Destroyed => {
+                    let label = window.label();
+                    window.state::<Arc<pty::Ptys>>().close_owned_by(label);
+                    window.state::<watch::DirWatch>().forget(label);
+                    // Background work stops only with the last window.
+                    let others = window.app_handle().webview_windows().keys().filter(|l| l.as_str() != label).count();
+                    if others == 0 {
+                        window.state::<Arc<pty::Ptys>>().close_all();
+                        window.state::<Arc<jobs::Jobs>>().cancel_all();
+                        window.state::<Arc<indexer::Indexer>>().shutdown();
+                    }
+                }
+                _ => {}
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running P6");
+}

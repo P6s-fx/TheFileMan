@@ -1,0 +1,45 @@
+name: Bug report
+description: Something does not work as described in the docs.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Security problems go to SECURITY.md, not here.**
+        Please do not paste private file names, paths or document contents; describe them instead.
+  - type: input
+    id: version
+    attributes:
+      label: P6 version
+      description: Settings → About.
+      placeholder: 0.7.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Windows 11, Windows 10, Ubuntu / Debian, Fedora / RHEL, Other Linux]
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a folder with …
+        2. Press …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened instead
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log (optional)
+      description: The end of `%LOCALAPPDATA%\p6\index.log` (Windows) or `~/.local/share/p6/index.log` (Linux), for indexing problems. Remove private paths first.
+      render: text

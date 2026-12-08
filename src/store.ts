@@ -1,0 +1,120 @@
+// App state: a minimal observable store (no framework).
+import type { Entry } from './api';
+
+export type ThemeMode = 'dark' | 'light' | 'system';
+export type DarkShade = 'matte' | 'graphite' | 'charcoal' | 'black';
+export type Corners = 'square' | 'soft' | 'round';
+export type IconStyle = 'line' | 'filled';
+export type Density = 'compact' | 'comfortable';
+export type ViewMode = 'details' | 'tiles' | 'icons';
+export type SortKey = 'name' | 'modified' | 'type' | 'size';
+
+export interface Settings {
+  theme: ThemeMode;
+  /** Tone of the dark theme (B6). */
+  darkShade: DarkShade;
+  corners: Corners;
+  iconStyle: IconStyle;
+  accent: string;
+  selection: string;
+  density: Density;
+  fontSize: number;
+  showHidden: boolean;
+  showExtensions: boolean;
+  treeWidth: number;
+  rightWidth: number;
+  terminalHeight: number;
+  rightOpen: boolean;
+  terminalOpen: boolean;
+  /** Default terminal shell id ('' = first detected). */
+  shell: string;
+  view: ViewMode;
+  /** How files the built-in viewer can show are opened. */
+  openSupported: 'viewer' | 'system';
+  /** How every other file is opened. */
+  openOther: 'ask' | 'system';
+  /** Per-extension overrides, e.g. { pdf: 'system', dwg: 'system' }. */
+  openRules: Record<string, 'viewer' | 'system' | 'ask'>;
+  /** Command for "Launch AI CLI here" (B3). */
+  aiCli: string;
+  /** Editor id for Ctrl+Shift+E ('' = first installed), B7. */
+  editor: string;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  theme: 'dark',
+  darkShade: 'matte',
+  corners: 'soft',
+  iconStyle: 'line',
+  accent: '#4c8dff',
+  selection: '#264f78',
+  density: 'compact',
+  fontSize: 13,
+  showHidden: false,
+  showExtensions: true,
+  treeWidth: 250,
+  rightWidth: 340,
+  terminalHeight: 220,
+  rightOpen: true,
+  terminalOpen: false,
+  shell: '',
+  view: 'details',
+  openSupported: 'viewer',
+  openOther: 'ask',
+  openRules: {},
+  aiCli: 'claude',
+  editor: '',
+};
+
+const SETTINGS_KEY = 'p6.settings.v1';
+
+const loadSettings = (): Settings => {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<Settings>) };
+  } catch {
+    /* corrupt settings: fall back to defaults */
+  }
+  return { ...DEFAULT_SETTINGS };
+};
+
+type Listener = () => void;
+
+class Signal<T> {
+  private listeners = new Set<Listener>();
+  constructor(private value: T) {}
+  get(): T {
+    return this.value;
+  }
+  set(v: T): void {
+    this.value = v;
+    this.listeners.forEach((l) => l());
+  }
+  sub(l: Listener): () => void {
+    this.listeners.add(l);
+    return () => this.listeners.delete(l);
+  }
+}
+
+export const settings = new Signal<Settings>(loadSettings());
+settings.sub(() => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings.get())));
+// Several windows share localStorage: a change made in one window applies in all (B8).
+window.addEventListener('storage', (e) => {
+  if (e.key === SETTINGS_KEY) settings.set(loadSettings());
+});
+
+export const updateSettings = (patch: Partial<Settings>): void =>
+  settings.set({ ...settings.get(), ...patch });
+
+/** Current folder and its listing. */
+export const cwd = new Signal<string>('');
+export const entries = new Signal<Entry[]>([]);
+export const selection = new Signal<Set<string>>(new Set());
+export const sortBy = new Signal<{ key: SortKey; asc: boolean }>({ key: 'name', asc: true });
+
+/** Internal clipboard for cut/copy/paste inside P6. */
+export const clipboard = new Signal<{ paths: string[]; cut: boolean } | null>(null);
+
+export const history = { back: [] as string[], forward: [] as string[] };
+
+export { Signal };

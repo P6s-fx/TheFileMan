@@ -1,0 +1,299 @@
+// Settings dialog: appearance, files, terminal, AI providers, about.
+import { getVersion } from '@tauri-apps/api/app';
+import { installedEditors } from './editors';
+import { h, on } from './dom';
+import { DEFAULT_SETTINGS, settings, updateSettings, type Settings } from './store';
+import { ACCENT_PRESETS, SELECTION_PRESETS } from './theme';
+import { refresh } from './actions';
+import { api } from './api';
+import { listShells } from './terminal';
+import { buildAiSettings } from './aisettings';
+import type { OpenHow } from './filetypes';
+
+const row = (label: string, hint: string, control: Node): HTMLElement =>
+  h('div', { class: 'set-row' }, h('div', { class: 'set-text' }, h('div', { class: 'set-label', text: label }), hint ? h('div', { class: 'set-hint', text: hint }) : null), h('div', { class: 'set-control' }, control));
+
+const segmented = <K extends keyof Settings>(key: K, options: [Settings[K], string][]): HTMLElement => {
+  const wrap = h('div', { class: 'seg', role: 'radiogroup' });
+  const paint = (): void => {
+    for (const b of wrap.children) b.classList.toggle('on', (b as HTMLElement).dataset.v === String(settings.get()[key]));
+  };
+  for (const [v, label] of options) {
+    const b = h('button', { 'data-v': String(v), role: 'radio', text: label });
+    on(b, 'click', () => updateSettings({ [key]: v } as Partial<Settings>));
+    wrap.append(b);
+  }
+  paint();
+  settings.sub(paint);
+  return wrap;
+};
+
+const colorPicker = (key: 'accent' | 'selection', presets: string[]): HTMLElement => {
+  const custom = h('input', { type: 'color', class: 'swatch-input', 'aria-label': 'Custom colour' });
+  const wrap = h('div', { class: 'swatches' });
+  const paint = (): void => {
+    const cur = settings.get()[key].toLowerCase();
+    custom.value = cur;
+    for (const s of wrap.querySelectorAll<HTMLElement>('.swatch')) s.classList.toggle('on', s.dataset.v === cur);
+  };
+  for (const c of presets) {
+    const s = h('button', { class: 'swatch', 'data-v': c.toLowerCase(), title: c, 'aria-label': `Colour ${c}` });
+    s.style.background = c;
+    on(s, 'click', () => updateSettings({ [key]: c } as Partial<Settings>));
+    wrap.append(s);
+  }
+  on(custom, 'input', () => updateSettings({ [key]: custom.value } as Partial<Settings>));
+  wrap.append(custom);
+  paint();
+  settings.sub(paint);
+  return wrap;
+};
+
+const toggle = (key: 'showHidden' | 'showExtensions', after?: () => void): HTMLElement => {
+  const input = h('input', { type: 'checkbox', class: 'switch', role: 'switch' });
+  input.checked = settings.get()[key];
+  on(input, 'change', () => {
+    updateSettings({ [key]: input.checked });
+    after?.();
+  });
+  return input;
+};
+
+const fontSize = (): HTMLElement => {
+  const out = h('span', { class: 'range-val' });
+  const input = h('input', { type: 'range', min: '12', max: '16', step: '1', 'aria-label': 'Font size' });
+  input.value = String(settings.get().fontSize);
+  out.textContent = `${input.value}px`;
+  on(input, 'input', () => {
+    out.textContent = `${input.value}px`;
+    updateSettings({ fontSize: Number(input.value) });
+  });
+  return h('div', { class: 'range' }, input, out);
+};
+
+const shellPicker = (): HTMLElement => {
+  const host = h('div', { text: 'Detecting…' });
+  void listShells().then((list) => {
+    if (!list.length) return void (host.textContent = 'No shells found');
+    // Show the effective default as selected when the setting is still empty.
+    if (!list.some((s) => s.id === settings.get().shell)) updateSettings({ shell: list[0].id });
+    const seg = segmented('shell', list.map((s) => [s.id, s.name] as [string, string]));
+    seg.classList.add('seg-col');
+    host.replaceChildren(seg);
+  });
+  return host;
+};
+
+const HOW_LABEL: Record<OpenHow, string> = { viewer: 'Open in P6', system: 'Default app', ask: 'Ask every time' };
+
+/** Per-extension "open with" rules (A3.1). */
+const openRules = (): HTMLElement => {
+  const host = h('div', { class: 'rules' });
+  const howSelect = (value: OpenHow, label: string): HTMLSelectElement => {
+    const sel = h('select', { class: 'ai-input', 'aria-label': label }, ...(['viewer', 'system', 'ask'] as OpenHow[]).map((v) => h('option', { value: v, text: HOW_LABEL[v] })));
+    sel.value = value;
+    return sel;
+  };
+  const paint = (): void => {
+    const rules = settings.get().openRules;
+    const rows = Object.keys(rules)
+      .sort()
+      .map((ext) => {
+        const sel = howSelect(rules[ext], `How to open .${ext} files`);
+        on(sel, 'change', () => updateSettings({ openRules: { ...settings.get().openRules, [ext]: sel.value as OpenHow } }));
+        const del = h('button', { class: 'btn', text: 'Remove', 'aria-label': `Remove rule for .${ext}` });
+        on(del, 'click', () => {
+          const next = { ...settings.get().openRules };
+          delete next[ext];
+          updateSettings({ openRules: next });
+        });
+        return h('div', { class: 'rule-row' }, h('code', { class: 'rule-ext', text: `.${ext}` }), sel, del);
+      });
+    const ext = h('input', { class: 'ai-input rule-new', placeholder: 'Extension, e.g. pdf or dwg', spellcheck: 'false', 'aria-label': 'Extension' });
+    const how = howSelect('system', 'How to open it');
+    const add = h('button', { class: 'btn primary', text: 'Add rule' });
+    const doAdd = (): void => {
+      const x = ext.value.trim().toLowerCase().replace(/^\*?\./, '');
+      if (!/^[a-z0-9][a-z0-9._-]{0,19}$/.test(x)) return void ext.focus();
+      updateSettings({ openRules: { ...settings.get().openRules, [x]: how.value as OpenHow } });
+      host.querySelector<HTMLInputElement>('.rule-new')?.focus();
+    };
+    on(add, 'click', doAdd);
+    on(ext, 'keydown', (e) => {
+      if (e.key === 'Enter') doAdd();
+    });
+    host.replaceChildren(...(rows.length ? rows : [h('div', { class: 'set-hint', text: 'No rules yet. Rules win over the two settings above.' })]), h('div', { class: 'rule-row' }, ext, how, add));
+  };
+  paint();
+  settings.sub(() => {
+    if (!host.contains(document.activeElement) || document.activeElement?.classList.contains('rule-new')) paint();
+  });
+  return host;
+};
+
+const copyBox = (text: string, label: string): HTMLElement => {
+  const code = h('code', { class: 'int-code', text });
+  const b = h('button', { class: 'btn', text: 'Copy', 'aria-label': `Copy ${label}` });
+  on(b, 'click', () => {
+    void navigator.clipboard.writeText(text).then(
+      () => (b.textContent = 'Copied'),
+      () => (b.textContent = 'Copy failed'),
+    );
+  });
+  return h('div', { class: 'int-row' }, code, b);
+};
+
+/** Version line, read from the app itself so it never goes stale. */
+const aboutVersion = (): HTMLElement => {
+  const p = h('p', { text: 'P6 File Manager' });
+  void getVersion().then((v) => (p.textContent = `P6 File Manager · version ${v}`));
+  return p;
+};
+
+const integrations = (): HTMLElement => {
+  const host = h('div', { class: 'int' });
+  const cli = h('input', { class: 'ai-input', value: settings.get().aiCli, spellcheck: 'false', 'aria-label': 'AI command-line tool' });
+  on(cli, 'change', () => updateSettings({ aiCli: cli.value.trim() || 'claude' }));
+  const eds = installedEditors();
+  const ed = h(
+    'select',
+    { class: 'ai-input', 'aria-label': 'Code editor' },
+    h('option', { value: '', text: eds.length ? `First found (${eds[0].name})` : 'None found' }),
+    ...eds.map((e) => h('option', { value: e.id, text: e.name })),
+  );
+  ed.value = eds.some((e) => e.id === settings.get().editor) ? settings.get().editor : '';
+  on(ed, 'change', () => updateSettings({ editor: ed.value }));
+  host.append(
+    row('Code editor', `Ctrl+Shift+E opens the current folder in it. Found on this computer: ${eds.map((e) => e.name).join(', ') || 'none'}.`, ed),
+    row('AI command-line tool', '"Launch AI CLI here" (folder menu) opens a terminal in that folder and runs this command.', cli),
+    h('div', { class: 'set-label set-sub', text: 'Use P6 from Claude Code or Claude Desktop (MCP)' }),
+    h('p', { class: 'set-hint', text: 'Your own Claude subscription can then search and read files P6 has indexed. Read-only: private folders and sensitive files are excluded, and nothing is moved or changed. P6 never sees your Claude login.' }),
+  );
+  void api.mcpCommand().then((exe) => {
+    const q = exe.includes(' ') ? `"${exe}"` : exe;
+    host.append(
+      h('div', { class: 'set-hint', text: 'Claude Code: run once in any terminal' }),
+      copyBox(`claude mcp add --scope user p6 -- ${q} --mcp`, 'Claude Code command'),
+      h('div', { class: 'set-hint', text: 'Claude Desktop: add to claude_desktop_config.json under "mcpServers"' }),
+      copyBox(JSON.stringify({ p6: { command: exe, args: ['--mcp'] } }, null, 2), 'Claude Desktop config'),
+    );
+  });
+  return host;
+};
+
+/** About → Third-party notices (generated by scripts/notices.mjs, loaded on demand). */
+const noticesButton = (): HTMLElement => {
+  const b = h('button', { class: 'btn', text: 'Third-party notices' });
+  on(b, 'click', async () => {
+    const text = (await import('../THIRD-PARTY-NOTICES.md?raw')).default;
+    const pre = h('pre', { class: 'notices', tabindex: '0', text });
+    b.replaceWith(pre);
+    pre.focus();
+  });
+  return b;
+};
+
+let open = false;
+
+export const openSettings = (section?: string): void => {
+  if (open) return;
+  open = true;
+  const sections: [string, HTMLElement][] = [
+    [
+      'Appearance',
+      h(
+        'div',
+        {},
+        row('Theme', 'System follows your operating system setting.', segmented('theme', [['dark', 'Dark'], ['light', 'Light'], ['system', 'System']])),
+        row('Dark shade', 'Tone of the dark theme. Matte is soft and low-glare; Black suits OLED screens.', segmented('darkShade', [['matte', 'Matte'], ['graphite', 'Graphite'], ['charcoal', 'Charcoal'], ['black', 'Black']])),
+        row('Corners', 'Roundness of buttons, tabs, menus and selection.', segmented('corners', [['square', 'Square'], ['soft', 'Soft'], ['round', 'Round']])),
+        row('Icon style', 'Filled icons are solid and colour-coded by file type.', segmented('iconStyle', [['line', 'Line'], ['filled', 'Filled']])),
+        row('Accent colour', 'Buttons, focus and highlights.', colorPicker('accent', ACCENT_PRESETS)),
+        row('Selection colour', 'Background of selected files.', colorPicker('selection', SELECTION_PRESETS)),
+        row('Density', 'Row height in lists and the tree.', segmented('density', [['compact', 'Compact'], ['comfortable', 'Comfortable']])),
+        row('Font size', '', fontSize()),
+      ),
+    ],
+    [
+      'Files',
+      h(
+        'div',
+        {},
+        row('Show hidden files', 'Dot-files and files with the Hidden or System attribute.', toggle('showHidden', () => void refresh())),
+        row('Show file extensions', '', toggle('showExtensions')),
+      ),
+    ],
+    [
+      'Opening files',
+      h(
+        'div',
+        {},
+        row('Files P6 can show', 'Images, PDF, video, audio, Word, Excel, PowerPoint, CSV, text and code, archives.', segmented('openSupported', [['viewer', 'Open in P6'], ['system', 'Default app']])),
+        row('Other files', 'Files P6 cannot show itself.', segmented('openOther', [['ask', 'Ask every time'], ['system', 'Default app']])),
+        h('div', { class: 'set-label set-sub', text: 'Rules by file type' }),
+        openRules(),
+      ),
+    ],
+    ['Terminal', h('div', {}, row('Default shell', 'Used by the + button, Ctrl+` and "Open in Terminal". The ⌄ button opens any other shell.', shellPicker()))],
+    ['AI', buildAiSettings()],
+    ['Integrations', integrations()],
+    ['Indexing', h('div', { class: 'set-soon', text: 'Indexed folders, exclusions, sensitive files and private folders are managed in the Index tab of the right panel.' })],
+    [
+      'About',
+      h(
+        'div',
+        { class: 'about' },
+        aboutVersion(),
+        h('p', { text: 'An open-source project by P6s (p6s.in). Source code, releases and issues: github.com/P6s-fx/TheFileMan' }),
+        h('p', { text: 'No telemetry, no accounts, no servers. Your files stay on this computer.' }),
+        h('p', { text: 'Licence: MIT. Built with open-source components; RAR extraction uses UnRAR by Alexander Roshal.' }),
+        noticesButton(),
+      ),
+    ],
+  ];
+
+  const nav = h('div', { class: 'set-nav', role: 'tablist' });
+  const content = h('div', { class: 'set-content' });
+  const show = (i: number): void => {
+    [...nav.children].forEach((b, j) => b.classList.toggle('on', i === j));
+    content.replaceChildren(h('h2', { text: sections[i][0] }), sections[i][1]);
+  };
+  sections.forEach(([name], i) => {
+    const b = h('button', { role: 'tab', text: name });
+    on(b, 'click', () => show(i));
+    nav.append(b);
+  });
+  const reset = h('button', { class: 'btn', text: 'Reset appearance' });
+  on(reset, 'click', () => {
+    const d = DEFAULT_SETTINGS;
+    updateSettings({ theme: d.theme, darkShade: d.darkShade, corners: d.corners, iconStyle: d.iconStyle, accent: d.accent, selection: d.selection, density: d.density, fontSize: d.fontSize });
+    close();
+    openSettings();
+  });
+  const done = h('button', { class: 'btn primary', text: 'Done' });
+  const box = h(
+    'div',
+    { class: 'modal settings', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Settings' },
+    h('div', { class: 'modal-title', text: 'Settings' }),
+    h('div', { class: 'set-wrap' }, nav, content),
+    h('div', { class: 'modal-actions' }, reset, done),
+  );
+  const overlay = h('div', { class: 'overlay' }, box);
+  const close = (): void => {
+    overlay.remove();
+    open = false;
+  };
+  on(done, 'click', close);
+  on(overlay, 'mousedown', (e) => {
+    if (e.target === overlay) close();
+  });
+  on(overlay, 'keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      close();
+    }
+  });
+  document.body.append(overlay);
+  show(Math.max(0, sections.findIndex(([n]) => n === section)));
+  done.focus();
+};

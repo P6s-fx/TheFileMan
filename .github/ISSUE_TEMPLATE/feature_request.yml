@@ -1,0 +1,20 @@
+name: Feature request
+description: Suggest an improvement or a new feature.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: How could P6 solve it? It must be usable from the keyboard as well as the mouse.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered

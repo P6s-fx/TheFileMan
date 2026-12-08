@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/P6s-fx/TheFileMan/security/advisories/new
+    about: Please report vulnerabilities privately, never in a public issue.
+  - name: Installation help
+    url: https://github.com/P6s-fx/TheFileMan/blob/main/docs/INSTALL.md
+    about: Downloading, verifying and installing P6 on Windows and Linux.

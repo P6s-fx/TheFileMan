@@ -1,0 +1,243 @@
+# P6 Features
+
+Priority:
+- **P0**: must ship in v1.0
+- **P1**: should ship in v1.0
+- **P2**: later
+
+The *Phase* column refers to [04-ROADMAP.md](04-ROADMAP.md).
+
+## Layout
+
+```
+┌───────────────────────────────────────────────────────────────────────────┐
+│ ◀ ▶ ↑ ⟳   T:\ › 01_Company-Legal › Registration-Certificates        ⚙   │  toolbar + breadcrumb
+├─────────────┬────────────────────────────────────────┬────────────────────┤
+│ TREE        │ Name                 Modified     Size │ [Index][Search][Chat]
+│ ▾ T:\       │ 📄 GST Certificate   12-03-24   220 KB │                    │
+│  ▸ 00_INBOX │ 📄 PAN Card.pdf      02-01-23    88 KB │  right panel       │
+│  ▾ 01_Comp… │ 📁 _old              …                 │  (one tab at a     │
+│ ▸ P:\       │                                        │   time)            │
+├─────────────┴────────────────────────────────────────┴────────────────────┤
+│ TERMINAL  PS T:\01_Company-Legal>                                  (toggle)│
+├───────────────────────────────────────────────────────────────────────────┤
+│ 3 items · 1 selected · 220 KB         Index ✓ 14,611 files       Gemini ● │  status bar
+└───────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## A. Key features
+
+### A1. Tree + folder view (P0, Phase 1)
+| # | Feature | Acceptance criteria |
+|---|---|---|
+| A1.1 | Left **tree**: places (Home, Desktop, Documents, Downloads), drives and mounts, then lazy-loaded folders | Expanding a folder loads only its direct subfolders. A 1,000-folder level renders in < 50 ms. |
+| A1.2 | Clicking a **folder** in the tree opens it in the centre view | Single click opens it. The arrow only expands or collapses. |
+| A1.3 | Clicking a **file** in the tree opens it in its default app | Uses the OS default handler (ShellExecute on Windows, xdg-open on Linux). |
+| A1.4 | Centre **details view**: Name, Modified, Type, Size; sort by any column; folders first; natural sort (file2 < file10) | Virtual scrolling: only visible rows exist in the DOM. 100k-item folders scroll smoothly. |
+| A1.5 | Double-clicking a folder enters it; double-clicking a file opens it | Enter key does the same. |
+| A1.6 | Back, forward, up, refresh; editable breadcrumb (click a segment, or type or paste a path) | Alt+← / Alt+→ / Alt+↑ / F5; Ctrl+L focuses the path. |
+| A1.7 | The tree follows the current folder: it reveals and highlights it | — |
+| A1.8 | **Views**: Details, Tiles (icon with name, type and size) and Large icons; switch from the View button, Ctrl+mouse wheel, or Ctrl+Shift+6 / 7 / 2 | All three are virtualized. Rubber-band, keyboard, rename and drag work in every view. |
+| A1.9 | **Folder tabs** like Windows 11: each tab keeps its folder, back/forward history, selection and scroll | Ctrl+T new, Ctrl+W close, Ctrl+Tab / Ctrl+Shift+Tab cycle, Ctrl+1..9 jump, middle-click a folder opens it in a background tab, middle-click a tab closes it, drag tabs to reorder, drop files on a tab to move them there. Tabs are restored on restart. |
+
+### A2. Selection, clipboard, drag and drop (P0, Phase 1)
+| # | Feature | Acceptance criteria |
+|---|---|---|
+| A2.1 | Click, Ctrl+click, Shift+click, Ctrl+A, Esc | Same as Windows Explorer. |
+| A2.2 | **Rubber-band (click-and-drag) selection** on empty space | Ctrl adds to the selection. Auto-scrolls at the edges. |
+| A2.3 | **Copy, cut, paste** (Ctrl+C/X/V) inside P6, including between folders | Name clashes become "name (2).ext". Cutting and pasting into the same folder does nothing. |
+| A2.4 | **Drag and drop** items onto a folder (in the list or in the tree) to move them; hold Ctrl to copy | The drop target is highlighted. A folder can't be dropped into itself. |
+| A2.5 | Drop files from the OS (Explorer, Desktop) into P6 to copy them into the current folder | Uses the Tauri native drop event. |
+| A2.7 | **Drag files out of P6 into other apps** (Explorer, Desktop, mail, chat apps, browser upload areas) | Windows: the Shell's own drag loop (same data as Explorer). Moves out of protected locations are refused. Linux: at the Phase 3 Linux gate. |
+| A2.6 | Copy and paste with the OS clipboard (copy in P6, paste in Explorer, and the reverse) | P1. Windows CF_HDROP; Linux `text/uri-list`. |
+
+### A3. Context menu and file actions (P0, Phase 1)
+Right-click on a file or folder (or Shift+F10 / the Menu key):
+- Open: folders open in place. Files open the configured way (A3.1).
+- **Open in P6** (Space): built-in viewer, see A8
+- Open in default app
+- Open with… (Windows: the system "choose an app" dialog)
+- Open in new tab (folders)
+- Open in Terminal
+- **Extract here / Extract to…** (archives), **Compress to ZIP**, see A9
+- Cut / Copy / Paste
+- Rename (F2)
+- Delete (Del → Recycle Bin / Trash; Shift+Del → permanent, with confirmation)
+- **Copy path** (Ctrl+Shift+C)
+- Copy name
+- Reveal in system file manager
+- Index this folder
+- Properties
+
+Right-click on empty space:
+- New folder (Ctrl+Shift+N)
+- New text file
+- Paste
+- Open in Terminal
+- Refresh
+- Index this folder
+
+### A4. Terminal (P0, Phase 1)
+- A bottom panel with a real shell, opened in the current folder. Toggle with Ctrl+\`.
+- "Open in Terminal" starts a new terminal in the chosen folder. Several tabs are allowed.
+- **Shell choice**: P6 detects installed shells (Windows: PowerShell 7, Windows PowerShell, Command Prompt, Git Bash, WSL; Linux: bash, zsh, fish, sh). The ⌄ button opens any of them; Settings → Terminal sets the default. The UI sends only a shell id; the program path is resolved in Rust from that fixed list.
+
+**A3.1 How files open (configurable).** Double-click, Enter, the tree, search results and chat file cards all use one rule set, chosen in Settings → Opening files:
+- Files P6 can show (A8) open **in P6** by default, or in the default app.
+- Other files **ask** by default ("Open in default app", "Choose app…", and "Always do this for .ext files"), or open in the default app.
+- Per-extension rules (Open in P6 / Default app / Ask every time) take precedence over both settings.
+
+### A10. Keyboard-only use (P0)
+Everything works without a mouse, and the shortcut sheet opens with F1 (or Ctrl+/).
+| # | Feature | Acceptance criteria |
+|---|---|---|
+| A10.1 | F6 / Shift+F6 cycle the panes (tree, files, right panel, terminal); Alt+1/2/3 open Index, Search and Chat; Esc returns to the file list | Verified by the keyboard walkthrough test (real key events, no mouse). |
+| A10.2 | Context menus from the keyboard (Shift+F10, Menu key); arrows, Home/End and first letters inside menus; focus returns where it was | — |
+| A10.3 | Address bar with Alt+D or Ctrl+L; tree with arrows, Home/End, →/← to expand or collapse; type-ahead in the list | — |
+| A10.4 | Every dialog opens with focus on a button, and Esc cancels | — |
+| A10.5 | Focus rings appear for keyboard navigation only (:focus-visible) | — |
+
+### A8. Built-in viewer (P0, Phase 1.5)
+| # | Feature | Acceptance criteria |
+|---|---|---|
+| A8.1 | **Preview** a file inside P6 (Space, context menu, or the Preview button); ←/→ move to the previous/next file; Esc closes | Opens in < 300 ms for files < 20 MB. |
+| A8.2 | Images (png, jpg, gif, webp, bmp, svg, ico, avif), zoom to fit / 100 % | SVG is shown as an image (scripts never run). |
+| A8.3 | PDF | Windows: the WebView's built-in PDF viewer. Linux: extracted text until the Phase 3 Linux gate. |
+| A8.4 | Audio and video (mp3, wav, ogg, flac, m4a, mp4, webm, mkv*) with seeking | Served with HTTP range support. *Codec support depends on the OS. |
+| A8.5 | Text and code (any UTF-8 text up to 5 MB), CSV/TSV as a table | Binary files are detected and not shown as text. |
+| A8.6 | Office documents: XLSX/XLS/ODS as sheet tables; DOCX/ODT/PPTX as readable text (paragraphs, slides) | Layout-exact Office rendering (Windows preview handlers) is P2. |
+| A8.7 | Archives: list the contents (name, size, date) | — |
+| A8.8 | Files are served to the viewer only through one-time tokens from Rust; the viewer has no general file access | See S7. |
+
+### A9. Archives (P0, Phase 1.5)
+| # | Feature | Acceptance criteria |
+|---|---|---|
+| A9.1 | **Extract here** (into a new folder named after the archive) and **Extract to…** (choose a folder) | Formats: zip, 7z, rar, tar, tar.gz/tgz, tar.bz2, tar.xz, gz. |
+| A9.2 | **Compress to ZIP** for any selection | Name clashes become "name (2).zip". |
+| A9.3 | Progress in the status bar, with Cancel | Large archives never block the UI. |
+| A9.4 | **Safe extraction**: entries with absolute paths, `..`, or drive prefixes are skipped ("zip slip"); symlinks are not created; total size and file count are capped (zip-bomb guard); nothing is overwritten | Unit-tested with crafted archives. |
+| A9.5 | Password-protected archives ask for the password | P1. |
+
+### A5. Indexing: right panel, tab 1 (P0, Phase 2)
+| # | Feature | Acceptance criteria |
+|---|---|---|
+| A5.1 | **Index this folder** from the context menu, the Index tab, or the toolbar | The folder is added to "Indexed folders" and indexing starts immediately. |
+| A5.2 | Two-stage index: **names** first (seconds), then **contents** (background) | Name search works as soon as stage 1 finishes. |
+| A5.3 | Live progress: phase, files done / total, current file, speed. Pause, resume, cancel. | — |
+| A5.4 | List of indexed folders with file count, size, last update; Re-index and Remove buttons | — |
+| A5.5 | **Exclusions**: built-in (node_modules, .git, build output, system folders) plus user patterns | Excluded folders are never entered during the scan. |
+| A5.6 | **Live updates**: file-system watcher keeps both indexes current | Create, rename, move or delete shows up in search within 5 s. |
+| A5.7 | The index persists on disk and the app reopens with it instantly | Startup does not walk a root checked in the last 12 hours (the live watcher kept it current). Interrupted text indexing resumes from the stored names, with no disk walk. Only stale or never-finished roots are walked again. |
+| A5.11 | **Incremental**: Re-index reads only files that are new or changed | Each file's modified time is stored; unchanged files are skipped, and deleted ones are dropped from the index. |
+| A5.12 | **Covered folders**: a folder inside an indexed root (e.g. `P:\Docs` when `P:\` is indexed) is never indexed twice | The menu and the Index tab say "Re-index this folder", which refreshes only that subtree. Adding a parent of indexed roots replaces them. |
+| A5.8 | Content extracted from PDF, DOCX, XLSX/XLS/ODS, PPTX, ODT/ODP, and text and code files. Every file is searchable by **name**. | A broken file is skipped and logged and never stops indexing. |
+| A5.9 | **Sensitive-file guard**: `.env`, keys, certificates, password databases and similar are indexed by name only, never by content | See the security document, section S5. |
+| A5.10 | OCR for scanned PDFs and images | P2, using a local engine only. |
+
+### A6. Search: right panel, tab 2, plus the global box (P0, Phase 3)
+| # | Feature | Acceptance criteria |
+|---|---|---|
+| A6.1 | **Instant name search** while typing (debounced 60 ms) | < 30 ms for 500k entries. Results show icon, name, folder and date. |
+| A6.2 | **Content search** for words or phrases inside documents, with a highlighted snippet | Runs together with name search, in a separate result group. |
+| A6.3 | Filters: `ext:pdf`, `*.docx`, `type:folder`, `type:file`, quoted "exact phrase", scope "this folder only" | — |
+| A6.4 | Keyboard: ↑/↓ to move, Enter to open, Ctrl+Enter to reveal in folder, Ctrl+Shift+C to copy path | — |
+| A6.5 | Ranking: exact name > name prefix > word start > substring > parent folder; recent files get a small boost | Unit-tested. |
+| A6.6 | Typo tolerance (fuzzy match) for names and content | P1. |
+| A6.7 | Semantic search ("documents about employee onboarding") using local embeddings | P2. |
+
+### A7. AI chat: right panel, tab 3 (P0, Phase 4)
+| # | Feature | Acceptance criteria |
+|---|---|---|
+| A7.1 | Ask in plain language: "where is…", "find all…", "what does the supplier NDA say about…" | Answers cite **real file paths** as clickable cards (Open, Reveal, Copy path). |
+| A7.2 | **Grounded in the index**: the AI uses tools (`search_names`, `search_content`, `list_folder`, `read_file`, `index_stats`) and never invents paths | Every path in an answer is checked to exist before it is shown. |
+| A7.3 | **Providers**: Gemini (free tier), OpenRouter (free models), Groq, Ollama and LM Studio (local), and any OpenAI-compatible endpoint; Anthropic API key optional | One OpenAI-compatible client. Presets fill in the base URL and a suggested free model. |
+| A7.4 | A "Test connection" button checks key, model and tool support | — |
+| A7.5 | Keys are stored in the **OS keychain** (Windows Credential Manager / Linux Secret Service), never in plain files | — |
+| A7.6 | **Privacy indicator**: a banner shows the provider; "Local only" mode when using Ollama; a per-message "what was sent" view | — |
+| A7.7 | Rate-limit handling: a clear message, plus automatic fallback to the next configured provider | — |
+| A7.7a | **Automatic model choice** (on by default, "Pick automatically" per provider): saving a key lists the provider's models straight away and ranks the chat models (current, fast, tool-capable; embedding, image, audio and similar models are skipped), then pings the top 6 in parallel and uses the best one that answers within 10 s (a model's name does not say whether it is overloaded today). Lists are re-checked in the background every 6 hours. A request that finds a model busy (5xx), retired (404) or slow (20 s) moves to the next ranked model, up to 4, and the model that answered is kept. Typing a model by hand turns auto off. | "Check models" button; the card shows the model in use and when the list was checked. |
+| A7.8 | Streaming answers; Stop button; chat history saved locally; "New chat" | P1 for streaming. |
+
+---
+
+## B. Other features
+
+### B1. Appearance (P0, Phase 1)
+- Theme: **Dark**, **Light**, or **System** (follows the OS).
+- **Accent colour** and **selection colour** pickers, with presets and a custom hex value.
+- Density: Compact or Comfortable. UI font size: 12–16 px.
+- Show or hide hidden files and file extensions.
+- Flat, minimal visual language:
+  - no glow, blur, gradients or focus rings on mouse click;
+  - a thin focus outline only for keyboard navigation (accessibility);
+  - 1 px borders, system font; corner radius is a setting (B6).
+
+### B6. Look and window (P0, Phase 7)
+- **Dark shades**: Dark has several tones, picked in Settings → Appearance:
+  - **Matte** (default): soft warm-neutral greys, low contrast, no pure black;
+  - **Graphite**: cool, slightly blue grey;
+  - **Charcoal**: neutral, a little deeper;
+  - **Black**: near-black panels for OLED screens and dark rooms.
+- **Corners**: Square (2 px), Soft (6 px, default) or Round (10 px). Applies to buttons, inputs, tabs, menus, dialogs, cards and selection.
+- **Icon style**: **Line** (outline) or **Filled**. Filled folders and files are colour-coded by type (folder, document, sheet, slides, PDF, image, video, audio, archive, code).
+- **No system title bar**: the tab strip is the title bar. Drag it to move the window; double-click empty space to maximise; minimise, maximise and close buttons sit at the right. Edges still resize the window and Windows snap works.
+
+### B7. Open in editor (P0, Phase 7)
+- "Open in VS Code" and "Open in Cursor" (also VS Code Insiders, VSCodium, Windsurf, Zed) in the folder and file context menus and on the toolbar's terminal button menu.
+- Only editors **installed on this computer** are shown. Rust finds them on PATH and in their standard install folders.
+- The folder (or the file) is passed as one argument. No shell is involved, so names with spaces or symbols are safe.
+- Shortcut: **Ctrl+Shift+E** opens the current folder in the first installed editor (Settings → Integrations picks which).
+
+### B8. Several windows (P0, Phase 7)
+- **Ctrl+N** or the tab menu opens a new window.
+- **Drag a tab out** of the tab strip and drop it outside every P6 window: it becomes a new window there.
+- **Drag a tab onto another P6 window's tab strip**: it moves into that window (merging windows). A window whose last tab leaves closes.
+- Launching P6 again while it runs opens the folder in a new tab of the last-used window (single instance).
+- Settings changed in one window apply to all of them at once. The main window restores its tabs on the next start.
+
+### B2. Organiser agent (P1, Phase 5)
+- **Sort inbox:** pick an inbox folder and a library folder. The AI proposes a destination for each file, based on the existing folder structure, similar files already filed, and file contents.
+- **Plan → approve → execute.** The plan is shown as a table (file → destination, with a reason). You can untick or edit any row before running it.
+- **Move log and Undo:** every executed plan is logged, and the whole batch or single items can be undone.
+- Files whose placement it isn't confident about stay in the inbox, flagged "needs review".
+- **Works without AI:** a local planner sends each file to the folder that already holds files with similar names. The AI, when configured, gets these as hints plus the folder list and a 700-character excerpt per file (never from private folders or sensitive files).
+- Only files directly in the inbox are sorted. Hidden files and names starting with "_" (notes) stay.
+- Destinations must be inside the library: an existing folder, or one new level under an existing folder.
+- Started from the folder context menu: "Sort into library…" / "Sort this folder into library…". "Move history…" lists every batch with Undo for the batch or for each file.
+- Optional rules (P2): a "Folder guide" note per library that tells the AI the conventions, for example "`_old` holds superseded versions".
+
+### B3. Integrations (P1, Phase 6)
+- **Claude Code / Claude Desktop via MCP.** P6 runs a local MCP server (stdio), so a user's own Claude subscription can search the index and propose organisation plans. Writes still need approval inside P6. P6 never handles Claude login credentials.
+- **Launch an AI CLI here:** opens the terminal in the current folder and runs `claude` (or another CLI the user configures).
+- Settings show these under "Integrations", instead of an extensions marketplace.
+
+### B4. Quality of life
+| Feature | Priority |
+|---|---|
+| Properties dialog (size, folder size on demand, dates, attributes) | P1 |
+| Bookmarks / pinned folders in the tree | P1 |
+| Command palette (Ctrl+Shift+P) | P2 |
+| Batch rename | P2 |
+| Folder size calculation | P2 |
+| Recent files | P2 |
+
+### B5. Packaging and updates (Phase 6)
+- Windows: NSIS installer and MSI, code-signed (P1). Linux: AppImage, .deb and .rpm.
+- Signed auto-update from GitHub Releases. It can be turned off, and the user is asked before installing.
+
+---
+
+## C. Removed, compared with the Xplorer fork we evaluated
+
+The following are deliberately absent:
+- extension marketplace and billing
+- performance dashboard
+- Git, Docker and Google Drive panels
+- tours
+- six overlapping search engines
+- glass/blur theme
+- around 30 chat sub-features (branching, sharing, slash-command packs)
+
+One search engine, one chat, one layout.

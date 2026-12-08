@@ -1,0 +1,35 @@
+{
+  "name": "p6-file-manager",
+  "version": "0.7.0",
+  "description": "P6 File Manager - fast, minimal, AI-assisted file manager",
+  "author": "P6s <info@p6s.in> (https://p6s.in)",
+  "homepage": "https://github.com/P6s-fx/TheFileMan#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/P6s-fx/TheFileMan.git"
+  },
+  "bugs": {
+    "url": "https://github.com/P6s-fx/TheFileMan/issues"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "tauri": "tauri",
+    "typecheck": "tsc --noEmit"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-opener": "^2",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.16"
+  },
+  "private": true
+}

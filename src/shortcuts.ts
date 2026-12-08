@@ -1,0 +1,81 @@
+// Keyboard shortcut sheet (F1 or Ctrl+/). Everything in P6 works without a mouse.
+import { modal } from './dialogs';
+import { h } from './dom';
+
+const GROUPS: [string, [string, string][]][] = [
+  [
+    'Move around',
+    [
+      ['F6 / Shift+F6', 'Next / previous pane: folders, files, right panel, terminal'],
+      ['Alt+D or Ctrl+L', 'Type a path in the address bar'],
+      ['Alt+← / Alt+→ / Alt+↑', 'Back / forward / up one folder'],
+      ['Backspace', 'Up one folder'],
+      ['Arrows, Page Up/Down, Home/End', 'Move in the file list or folder tree'],
+      ['Type letters', 'Jump to a file by name'],
+      ['→ / ← in the tree', 'Expand / collapse a folder'],
+    ],
+  ],
+  [
+    'Open',
+    [
+      ['Enter', 'Open (folders open here; files open the way Settings → Opening files says)'],
+      ['Space', 'Show the file in P6 (← / → for the next file, Esc to close)'],
+      ['Shift+F10 or Menu key', 'Context menu for the focused item (letters jump, Esc closes)'],
+      ['Alt+Enter', 'Properties'],
+    ],
+  ],
+  [
+    'Select and edit',
+    [
+      ['Shift+arrows', 'Extend the selection'],
+      ['Ctrl+Space', 'Add or remove the focused item'],
+      ['Ctrl+A', 'Select all'],
+      ['Ctrl+C / Ctrl+X / Ctrl+V', 'Copy / cut / paste'],
+      ['Ctrl+Shift+C', 'Copy path'],
+      ['F2', 'Rename'],
+      ['Ctrl+Shift+N', 'New folder'],
+      ['Delete / Shift+Delete', 'Recycle Bin / delete permanently'],
+      ['F5', 'Refresh'],
+    ],
+  ],
+  [
+    'Tabs and views',
+    [
+      ['Ctrl+T / Ctrl+W', 'New tab / close tab'],
+      ['Ctrl+Tab / Ctrl+Shift+Tab', 'Next / previous tab'],
+      ['Ctrl+N / Ctrl+Shift+W', 'New window / close this window'],
+      ['Ctrl+Shift+E', 'Open the current folder in your code editor (VS Code, Cursor, …)'],
+      ['Ctrl+1 … Ctrl+9', 'Go to tab'],
+      ['Ctrl+Shift+6 / 7 / 2', 'Details / tiles / large icons'],
+    ],
+  ],
+  [
+    'Panels',
+    [
+      ['Alt+1 / Alt+2 / Alt+3', 'Index / Search / Chat'],
+      ['Ctrl+F or Ctrl+K', 'Search'],
+      ['↑ / ↓, Enter, Ctrl+Enter', 'In search results: move, open, show in folder'],
+      ['Esc', 'Back to the file list'],
+      ['Ctrl+Enter', 'In a sort plan: move the ticked files'],
+      ['Ctrl+`', 'Show or hide the terminal'],
+      ['Ctrl+,', 'Settings'],
+      ['F1 or Ctrl+/', 'This list'],
+    ],
+  ],
+];
+
+let showing = false;
+
+export const showShortcuts = async (): Promise<void> => {
+  if (showing) return;
+  showing = true;
+  const body = h(
+    'div',
+    { class: 'keys-sheet', tabindex: '0' },
+    ...GROUPS.map(([title, rows]) =>
+      h('section', {}, h('h3', { text: title }), h('table', {}, ...rows.map(([k, what]) => h('tr', {}, h('td', {}, h('kbd', { text: k })), h('td', { text: what }))))),
+    ),
+  );
+  await modal({ title: 'Keyboard shortcuts', body, buttons: [{ label: 'Close', value: 'ok', primary: true }] });
+  showing = false;
+};
