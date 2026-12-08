@@ -1,4 +1,6 @@
-# Weekly dependency updates, grouped to keep the pull requests few.
+# Dependency updates, grouped so each ecosystem opens at most one pull request.
+# Big upgrades that need hands-on testing (TypeScript majors, tauri-action majors)
+# are skipped here and done on purpose.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -15,7 +17,16 @@ updates:
     groups:
       npm:
         patterns: ['*']
+    ignore:
+      - dependency-name: typescript
+        update-types: ['version-update:semver-major']
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
+    groups:
+      actions:
+        patterns: ['*']
+    ignore:
+      - dependency-name: tauri-apps/tauri-action
+        update-types: ['version-update:semver-major']

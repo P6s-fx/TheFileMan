@@ -23,6 +23,7 @@ First public release.
 ### Project
 - Published as open source under the MIT License, by P6s: README, contributing guide (DCO), code of conduct, security policy, install guide and release process.
 - Release builds attach `SHA256SUMS.txt`; the app is now named "P6 File Manager" (the executable stays `p6`).
+- New app icon (layered folders); logo files in `branding/`.
 
 ### Security
 - Closing a window now closes only that window's terminals; background indexing stops only with the last window.
