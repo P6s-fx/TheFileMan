@@ -6,6 +6,7 @@ use serde::Serialize;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 #[derive(Serialize, Clone, Debug)]
@@ -343,6 +344,143 @@ pub fn transfer(paths: &[String], dest_dir: &str, is_move: bool, force: bool) ->
     Ok(done)
 }
 
+// ── Batch rename ────────────────────────────────────────────────────────────
+
+/// Name comparison as the file system sees it (case-insensitive on Windows/macOS).
+fn fold(name: &str) -> String {
+    if cfg!(any(windows, target_os = "macos")) { name.to_lowercase() } else { name.to_string() }
+}
+
+pub const MAX_BATCH: usize = 100_000;
+
+/// Rename several items inside one folder: `items` are (path, new name).
+/// Everything is checked before anything changes: valid names, one folder,
+/// no two items with the same new name, no clash with a file outside the
+/// batch. Swaps (a↔b) and case-only changes go through temporary names. If a
+/// rename fails part-way, the ones already done are put back.
+pub fn rename_batch(items: &[(String, String)], force: bool) -> Result<Vec<Transfer>, String> {
+    if items.len() > MAX_BATCH {
+        return Err("Too many items".into());
+    }
+    let items: Vec<&(String, String)> = items.iter().filter(|(p, n)| Path::new(p).file_name().map(|f| f.to_string_lossy() != n.as_str()).unwrap_or(true)).collect();
+    let Some(first) = items.first() else { return Ok(vec![]) };
+    let dir = Path::new(&first.0).parent().ok_or("Cannot rename a root")?.to_path_buf();
+    let dir_key = crate::names::key(&to_string(&dir));
+    let mut olds = std::collections::HashSet::new();
+    let mut news = std::collections::HashSet::new();
+    for (p, n) in &items {
+        validate_name(n)?;
+        let src = Path::new(p);
+        let parent = src.parent().map(|x| crate::names::key(&to_string(x))).unwrap_or_default();
+        if parent != dir_key {
+            return Err("All items must be in the same folder".into());
+        }
+        if fs::symlink_metadata(src).is_err() {
+            return Err(format!("Not found: {}", src.display()));
+        }
+        guard_writable(src, force)?;
+        let old = src.file_name().map(|f| fold(&f.to_string_lossy())).unwrap_or_default();
+        if !olds.insert(old) {
+            return Err(format!("Listed twice: {}", src.display()));
+        }
+        if !news.insert(fold(n)) {
+            return Err(format!("Two items would be named \"{}\"", n));
+        }
+    }
+    for (_, n) in &items {
+        if !olds.contains(&fold(n)) && fs::symlink_metadata(dir.join(n)).is_ok() {
+            return Err(format!("Already exists: {}", dir.join(n).display()));
+        }
+    }
+
+    // (where it is now, where it started) for rollback.
+    let mut at: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(items.len());
+    let rollback = |at: &[(PathBuf, PathBuf)]| {
+        for (now, orig) in at.iter().rev() {
+            let _ = fs::rename(now, orig);
+        }
+    };
+    let pid = std::process::id();
+    for (i, (p, _)) in items.iter().enumerate() {
+        let src = PathBuf::from(p);
+        let tmp = dir.join(format!(".p6-rename-{pid}-{i}"));
+        if let Err(e) = fs::rename(&src, &tmp) {
+            rollback(&at);
+            return Err(friendly(e, &src));
+        }
+        at.push((tmp, src));
+    }
+    for (i, (_, n)) in items.iter().enumerate() {
+        let dst = dir.join(n);
+        if let Err(e) = fs::rename(&at[i].0, &dst) {
+            rollback(&at);
+            return Err(friendly(e, &at[i].1));
+        }
+        at[i].0 = dst;
+    }
+    Ok(at.into_iter().map(|(now, orig)| Transfer { from: to_string(&orig), to: to_string(&now) }).collect())
+}
+
+// ── Folder size ─────────────────────────────────────────────────────────────
+
+#[derive(Serialize, Clone, Copy, Debug, Default)]
+pub struct DirSize {
+    pub files: u64,
+    pub dirs: u64,
+    pub bytes: u64,
+    /// Folders that could not be read (permissions).
+    pub skipped: u64,
+}
+
+#[derive(Default)]
+pub struct SizeCounter {
+    files: AtomicU64,
+    dirs: AtomicU64,
+    bytes: AtomicU64,
+    skipped: AtomicU64,
+}
+
+impl SizeCounter {
+    pub fn get(&self) -> DirSize {
+        DirSize {
+            files: self.files.load(Ordering::Relaxed),
+            dirs: self.dirs.load(Ordering::Relaxed),
+            bytes: self.bytes.load(Ordering::Relaxed),
+            skipped: self.skipped.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Add up everything under `dir`, subfolders in parallel. Links are counted
+/// but not followed. Stops early when `cancel` is set.
+pub fn dir_size(dir: &Path, acc: &SizeCounter, cancel: &AtomicBool) {
+    use rayon::prelude::*;
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        acc.skipped.fetch_add(1, Ordering::Relaxed);
+        return;
+    };
+    let (mut files, mut bytes) = (0u64, 0u64);
+    let mut subs = Vec::new();
+    for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
+            subs.push(e.path());
+        } else {
+            files += 1;
+            if ft.is_file() {
+                bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+            }
+        }
+    }
+    acc.files.fetch_add(files, Ordering::Relaxed);
+    acc.bytes.fetch_add(bytes, Ordering::Relaxed);
+    acc.dirs.fetch_add(subs.len() as u64, Ordering::Relaxed);
+    subs.par_iter().for_each(|d| dir_size(d, acc, cancel));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,6 +522,54 @@ mod tests {
 
         // Move into the folder it is already in: no-op.
         assert!(transfer(&[s(&a.join("f.txt"))], &s(&a), true, false).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_batch_swaps_checks_first_and_undoes() {
+        let dir = std::env::temp_dir().join(format!("p6-test-batch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.txt"), "A").unwrap();
+        fs::write(dir.join("b.txt"), "B").unwrap();
+        fs::write(dir.join("c.txt"), "C").unwrap();
+        let s = |n: &str| to_string(&dir.join(n));
+        let pair = |a: &str, b: &str| (s(a), b.to_string());
+
+        // Swap a and b, rename c (case only): all succeed.
+        let done = rename_batch(&[pair("a.txt", "b.txt"), pair("b.txt", "a.txt"), pair("c.txt", "C.TXT")], false).unwrap();
+        assert_eq!(done.len(), 3);
+        assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "A");
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "B");
+
+        // Clash with a file outside the batch, or two equal targets: nothing changes.
+        assert!(rename_batch(&[pair("a.txt", "b.txt")], false).unwrap_err().contains("Already exists"));
+        assert!(rename_batch(&[pair("a.txt", "x.txt"), pair("b.txt", "x.txt")], false).is_err());
+        assert!(rename_batch(&[pair("a.txt", "bad/name")], false).is_err());
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "B");
+
+        // Undo = rename back with the reversed pairs.
+        let back: Vec<(String, String)> = done.iter().map(|t| (t.to.clone(), Path::new(&t.from).file_name().unwrap().to_string_lossy().to_string())).collect();
+        rename_batch(&back, false).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "A");
+        assert!(fs::read_dir(&dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".p6-rename")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dir_size_counts_and_cancels() {
+        let dir = std::env::temp_dir().join(format!("p6-test-size-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("x/y")).unwrap();
+        fs::write(dir.join("a"), "12345").unwrap();
+        fs::write(dir.join("x/y/b"), "123").unwrap();
+        let acc = SizeCounter::default();
+        dir_size(&dir, &acc, &AtomicBool::new(false));
+        let r = acc.get();
+        assert_eq!((r.files, r.dirs, r.bytes), (2, 2, 8));
+        let acc = SizeCounter::default();
+        dir_size(&dir, &acc, &AtomicBool::new(true));
+        assert_eq!(acc.get().files, 0);
         let _ = fs::remove_dir_all(&dir);
     }
 

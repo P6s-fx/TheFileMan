@@ -271,6 +271,32 @@ Rust tests: 33 pass.
 
 ---
 
+## Phase 9: Speed tools (target v0.9.0)
+**Deliverables**
+- **Command palette** (Ctrl+Shift+P): every action in the menus and on the F1 sheet, found by typing a few letters; Enter runs it. Starting with `>` in the quick-open box switches to commands.
+- **Recent files** (Ctrl+P): files opened from P6 (most recent first, at most 50), filtered by typing; Enter opens, Ctrl+Enter shows the file in its folder. Settings → Files can turn this off and clear the list. Stored only on this computer.
+- **Batch rename** (F2 with several items selected, or "Rename…" in the menu): find and replace (optionally a regular expression and match case), change case, and add numbers before or after the name. A live preview shows every new name and flags clashes and invalid names; nothing changes until Rename. The renames run in Rust through `fsops` (protected-path guard, swaps such as a↔b handled through temporary names) and Ctrl+Z undoes the last batch.
+- **Folder size on demand**: Properties on a folder counts its files, folders and bytes in Rust, updating as it goes; closing the dialog stops the count.
+- **Typo tolerance for names** (A6.6 for names): when exact name search finds fewer than 5 results, words of 4+ letters also match words one edit away. Exact results always come first.
+- B5 **Auto-update**: blocked until the owner creates the updater signing key (RELEASING.md).
+
+**Exit criteria (performance first)**
+- Main JS bundle stays under 100 KB: the palette and batch rename load on first use. No new npm dependency.
+- No startup work: recent files are read from localStorage only when the palette opens; folder size runs only in Properties.
+- Name search p95 stays under 30 ms on 500k entries (the typo pass runs only for queries with fewer than 5 exact hits).
+- Batch rename of 1,000 files previews while typing without dropping frames and applies in under 1 s on an SSD.
+- Every feature is keyboard-usable and on the F1 sheet; Rust tests and clippy pass on Windows and Linux CI.
+
+**Measured results** (isolated dev build, Windows 11)
+- Bundle 94.7 KB (was 88.6 KB); the palette (2.8 KB) and batch rename (4.2 KB) load on first use. No new npm dependency.
+- Name search on 500k entries: median 5.0 ms, p95 10.1 ms. The first version of the typo pass took p95 to 87 ms (it allocated for every word of every name); comparing bytes for ASCII names fixed it.
+- Batch rename of 1,000 files: preview update about 12 ms per keystroke (200 rows shown), apply 0.77 s and undo 0.76 s including the list refresh. Swaps, a case-only rename, clashes and an invalid regular expression were checked in the app; Rust tests cover swap, clash, rollback and undo.
+- Folder size: 171 files in 50 folders (181 MB) counted in 0.2 s with live totals; closing Properties stops the count.
+- Palette: 46 commands; "nf" finds New folder first. Recent files: opening a file adds it, Ctrl+Enter shows it in its folder, a missing file is dropped from the list.
+- Rust tests 48 pass (2 ignored); clippy clean.
+
+---
+
 ## Indicative effort (solo developer with AI assistance)
 | Phase | Estimate |
 |---|---|

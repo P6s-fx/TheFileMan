@@ -4,6 +4,19 @@ Notable changes to P6 File Manager. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-09
+
+### Added
+- Command palette (Ctrl+Shift+P): type a few letters to find and run any action.
+- Recent files (Ctrl+P): files you opened from P6, newest first. Enter opens one, Ctrl+Enter shows it in its folder. Settings → Files can turn this off or clear the list.
+- Batch rename: select several items and press F2. Find and replace (with regular expressions if you like), change case, add numbers; a live preview flags clashes before anything changes.
+- Ctrl+Z undoes the last rename, single or batch.
+- Properties on a folder now counts its size, files and subfolders, updating as it goes.
+- Name search forgives typos when few files match exactly; exact matches still come first.
+
+### Changed
+- New logo and app icon: an orange folder in front of a white one, with dark pages between.
+
 ## [0.8.0] - 2026-12-09
 
 ### Added

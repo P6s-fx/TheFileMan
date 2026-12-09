@@ -144,7 +144,7 @@ Everything works without a mouse, and the shortcut sheet opens with F1 (or Ctrl+
 | A6.3 | Filters: `ext:pdf`, `*.docx`, `type:folder`, `type:file`, quoted "exact phrase", scope "this folder only" | — |
 | A6.4 | Keyboard: ↑/↓ to move, Enter to open, Ctrl+Enter to reveal in folder, Ctrl+Shift+C to copy path | — |
 | A6.5 | Ranking: exact name > name prefix > word start > substring > parent folder; recent files get a small boost | Unit-tested. |
-| A6.6 | **Typo tolerance for content search**: when the exact words find fewer than 5 documents, words of 5+ letters also match words one edit away (the 4 most common matches each). Exact matches rank first; a quoted query stays exact. | Phase 8. Typo tolerance for names: not yet. |
+| A6.6 | **Typo tolerance for content search**: when the exact words find fewer than 5 documents, words of 5+ letters also match words one edit away (the 4 most common matches each). Exact matches rank first; a quoted query stays exact. | Phase 8. Names (Phase 9): when exact name search finds fewer than 5 results, words of 4+ letters also match one edit away, listed after the exact results. |
 | A6.7 | Semantic search ("documents about employee onboarding") using local embeddings | P2. |
 
 ### A7. AI chat: right panel, tab 3 (P0, Phase 4)
@@ -216,12 +216,12 @@ Everything works without a mouse, and the shortcut sheet opens with F1 (or Ctrl+
 ### B4. Quality of life
 | Feature | Priority |
 |---|---|
-| Properties dialog (size, folder size on demand, dates, attributes) | P1 |
+| Properties dialog (size, folder size on demand, dates, attributes) | Done (folder size: Phase 9) |
 | **Pinned folders** at the top of the tree: "Pin to tree" / Ctrl+D, Unpin, Move pin up/down (keyboard-friendly instead of drag) | Done (Phase 8) |
-| Command palette (Ctrl+Shift+P) | P2 |
-| Batch rename | P2 |
-| Folder size calculation | P2 |
-| Recent files | P2 |
+| **Command palette** (Ctrl+Shift+P): every menu and keyboard action, found by typing | Done (Phase 9) |
+| **Batch rename** (F2 with several selected): find/replace (regex, match case), case, numbering; live preview with clash checks; runs in Rust via `fsops`; Ctrl+Z undoes the last rename | Done (Phase 9) |
+| **Folder size** in Properties: counted in parallel in Rust, live total, stops when the dialog closes | Done (Phase 9) |
+| **Recent files** (Ctrl+P): the last 50 files opened from P6, local only; can be turned off and cleared in Settings → Files | Done (Phase 9) |
 
 ### B5. Packaging and updates (Phase 6)
 - Windows: NSIS installer and MSI, code-signed (P1). Linux: AppImage, .deb and .rpm.
