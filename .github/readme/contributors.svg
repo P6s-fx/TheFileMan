@@ -54,6 +54,6 @@
     <text x="480" y="446" text-anchor="middle" class="sans" font-size="15" font-weight="600" fill="#e9e9ec">@P6s-fx</text>
     <text x="480" y="464" text-anchor="middle" class="sans" font-size="12" fill="#8d8d96">Param Suthar · P6s</text>
   <line x1="28" y1="672" x2="932" y2="672" stroke="#2a2a2f"/>
-  <text x="28" y="700" class="mono" font-size="12.5" fill="#8d8d96"><tspan fill="#f2b33d">1</tspan> contributor  ·  <tspan fill="#f2b33d">2</tspan> commits  ·  <tspan fill="#7cc4ff">8</tspan> open seats on the inner orbit</text>
-  <text x="932" y="700" text-anchor="end" class="mono" font-size="12.5" fill="#8d8d96">updated 2026-12-08</text>
+  <text x="28" y="700" class="mono" font-size="12.5" fill="#8d8d96"><tspan fill="#f2b33d">1</tspan> contributor  ·  <tspan fill="#f2b33d">6</tspan> commits  ·  <tspan fill="#7cc4ff">8</tspan> open seats on the inner orbit</text>
+  <text x="932" y="700" text-anchor="end" class="mono" font-size="12.5" fill="#8d8d96">updated 2026-12-09</text>
 </svg>
