@@ -1,12 +1,13 @@
-// Left tree: places + drives, lazily loaded. Folders open in the centre view on
-// click; files open the configured way (Settings → Opening files). Follows the current folder.
-import { isEchoOfKeyboardMenu, markKeyboardMenu } from './menu';
+// Left tree: pinned folders, places and drives, lazily loaded. Folders open in the
+// centre view on click; files open the configured way (Settings → Opening files).
+// Follows the current folder.
+import { isEchoOfKeyboardMenu, markKeyboardMenu, type MenuItem } from './menu';
 import { api, errText, type Entry, type Place } from './api';
 import { navigate, openEntry, ui } from './actions';
 import { toast } from './dialogs';
-import { clear, h, isInside, on, samePath } from './dom';
+import { baseName, clear, h, isInside, on, samePath } from './dom';
 import { fileKind, icon } from './icons';
-import { cwd, settings } from './store';
+import { cwd, settings, updateSettings } from './store';
 
 const MAX_CHILDREN = 3000;
 
@@ -21,9 +22,19 @@ interface TNode {
   expanded: boolean;
 }
 
-const nodes = new Map<string, TNode>();
+// A folder can show twice (pinned and under its drive), so rows map to nodes
+// one-to-one, and a path maps to every row that shows it.
+const byRow = new WeakMap<HTMLElement, TNode>();
+const byPath = new Map<string, Set<TNode>>();
+const roots: TNode[] = [];
 const key = (p: string): string => (p.includes('\\') ? p.toLowerCase() : p);
+const nodeOf = (el: Element | null | undefined): TNode | undefined => (el ? byRow.get(el as HTMLElement) : undefined);
+const forget = (row: HTMLElement): void => {
+  const n = byRow.get(row);
+  if (n) byPath.get(key(n.path))?.delete(n);
+};
 let container: HTMLElement;
+let pinBox: HTMLElement;
 let active: TNode | null = null;
 let ctxHandler: (e: MouseEvent, path: string, isDir: boolean) => void = () => {};
 
@@ -58,7 +69,10 @@ const makeRow = (
   );
   row.style.paddingLeft = `${6 + depth * 12}px`;
   const node: TNode = { path, isDir, depth, row, twisty, kids: null, loaded: false, expanded: false };
-  nodes.set(key(path), node);
+  byRow.set(row, node);
+  const k = key(path);
+  if (!byPath.has(k)) byPath.set(k, new Set());
+  byPath.get(k)!.add(node);
   return node;
 };
 
@@ -74,9 +88,7 @@ const loadKids = async (n: TNode): Promise<void> => {
     n.kids = h('div', { class: 'tree-kids', role: 'group' });
     n.row.after(n.kids);
   }
-  for (const child of n.kids.querySelectorAll<HTMLElement>('.tree-row')) {
-    nodes.delete(key(child.dataset.path ?? ''));
-  }
+  for (const child of n.kids.querySelectorAll<HTMLElement>('.tree-row')) forget(child);
   clear(n.kids);
   for (const e of list.slice(0, MAX_CHILDREN)) {
     const c = makeRow(e.name, e.path, e.is_dir, n.depth + 1, e.is_dir ? 'folder' : 'file', e.ext);
@@ -113,15 +125,15 @@ const setActive = (n: TNode | null): void => {
 
 /** Expand ancestors so `dir` is visible and highlight it. */
 export const revealInTree = async (dir: string): Promise<void> => {
-  const roots = [...nodes.values()].filter((n) => n.depth === 0 && (samePath(n.path, dir) || isInside(dir, n.path)));
+  const hits = roots.filter((n) => samePath(n.path, dir) || isInside(dir, n.path));
   // Prefer the deepest (most specific) root, e.g. "Documents" over "C:".
-  const root = roots.sort((a, b) => b.path.length - a.path.length)[0];
+  const root = hits.sort((a, b) => b.path.length - a.path.length)[0];
   if (!root) return setActive(null);
   let n: TNode = root;
   while (!samePath(n.path, dir)) {
     await setExpanded(n, true);
     const next = [...(n.kids?.children ?? [])]
-      .map((el) => nodes.get(key((el as HTMLElement).dataset.path ?? '')))
+      .map((el) => nodeOf(el))
       .find((c) => c && c.isDir && (samePath(c.path, dir) || isInside(dir, c.path)));
     if (!next) break;
     n = next;
@@ -131,8 +143,7 @@ export const revealInTree = async (dir: string): Promise<void> => {
 
 /** Re-read children of an expanded folder (after changes). */
 export const refreshTreeNode = async (dir: string): Promise<void> => {
-  const n = nodes.get(key(dir));
-  if (n?.loaded && n.expanded) await loadKids(n);
+  for (const n of byPath.get(key(dir)) ?? []) if (n.loaded && n.expanded) await loadKids(n);
   if (cwd.get()) await revealInTree(cwd.get());
 };
 
@@ -141,7 +152,18 @@ const visibleRows = (): HTMLElement[] =>
 
 export const buildTree = async (host: HTMLElement): Promise<void> => {
   container = h('div', { class: 'tree', role: 'tree', tabindex: '0', 'aria-label': 'Folders' });
+  pinBox = h('div');
+  container.append(pinBox);
   host.append(container);
+  renderPins();
+  let pinned = JSON.stringify(settings.get().pins);
+  settings.sub(() => {
+    const now = JSON.stringify(settings.get().pins);
+    if (now !== pinned) {
+      pinned = now;
+      renderPins();
+    }
+  });
   const places: Place[] = await api.places();
   const sections: [string, Place[]][] = [
     ['Places', places.filter((p) => p.kind !== 'drive')],
@@ -152,6 +174,7 @@ export const buildTree = async (host: HTMLElement): Promise<void> => {
     container.append(h('div', { class: 'tree-section', text: title }));
     for (const p of list) {
       const n = makeRow(p.name, p.path, true, 0, p.kind === 'drive' ? 'drive' : p.kind === 'home' ? 'home' : 'folder');
+      roots.push(n);
       container.append(n.row);
     }
   }
@@ -159,7 +182,7 @@ export const buildTree = async (host: HTMLElement): Promise<void> => {
   on(container, 'click', (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>('.tree-row');
     if (!row) return;
-    const n = nodes.get(key(row.dataset.path ?? ''));
+    const n = nodeOf(row);
     if (!n) return;
     row.focus({ preventScroll: true });
     if ((e.target as HTMLElement).closest('.twisty') && n.isDir) {
@@ -192,7 +215,7 @@ export const buildTree = async (host: HTMLElement): Promise<void> => {
     const rows = visibleRows();
     const cur = document.activeElement as HTMLElement;
     const i = rows.indexOf(cur);
-    const n = nodes.get(key(cur?.dataset?.path ?? ''));
+    const n = nodeOf(cur);
     const focusAt = (j: number): void => rows[Math.max(0, Math.min(rows.length - 1, j))]?.focus();
     switch (e.key) {
       case 'ArrowDown':
@@ -237,6 +260,54 @@ export const buildTree = async (host: HTMLElement): Promise<void> => {
   });
 
   ui.revealInTree = (dir) => void revealInTree(dir);
+};
+
+// ── Pinned folders (B4) ─────────────────────────────────────────────────────
+// Rendered from settings only: no disk access at startup. A pin whose folder is
+// gone simply reports the error when clicked.
+
+const renderPins = (): void => {
+  for (const row of pinBox.querySelectorAll<HTMLElement>('.tree-row')) forget(row);
+  for (let i = roots.length - 1; i >= 0; i--) if (pinBox.contains(roots[i].row)) roots.splice(i, 1);
+  const pins = settings.get().pins;
+  pinBox.replaceChildren();
+  if (!pins.length) return;
+  pinBox.append(h('div', { class: 'tree-section', text: 'Pinned' }));
+  for (const p of pins) {
+    const n = makeRow(baseName(p) || p, p, true, 0, 'pin');
+    roots.push(n);
+    pinBox.append(n.row);
+  }
+  if (cwd.get()) void revealInTree(cwd.get());
+};
+
+const pinIndex = (path: string): number => settings.get().pins.findIndex((p) => samePath(p, path));
+
+export const togglePin = (path: string): void => {
+  const pins = settings.get().pins;
+  const i = pinIndex(path);
+  updateSettings({ pins: i < 0 ? [...pins, path] : pins.filter((_, j) => j !== i) });
+  toast(i < 0 ? `Pinned ${baseName(path) || path}` : `Unpinned ${baseName(path) || path}`);
+};
+
+const movePin = (i: number, by: number): void => {
+  const pins = [...settings.get().pins];
+  const j = i + by;
+  if (j < 0 || j >= pins.length) return;
+  [pins[i], pins[j]] = [pins[j], pins[i]];
+  updateSettings({ pins });
+};
+
+/** Menu items for a folder: pin or unpin, and reorder a pinned one. */
+export const pinItems = (path: string): MenuItem[] => {
+  const i = pinIndex(path);
+  if (i < 0) return [{ label: 'Pin to tree', keys: 'Ctrl+D', run: () => togglePin(path) }];
+  const last = settings.get().pins.length - 1;
+  return [
+    { label: 'Unpin from tree', keys: 'Ctrl+D', run: () => togglePin(path) },
+    { label: 'Move pin up', run: () => movePin(i, -1), disabled: i === 0 },
+    { label: 'Move pin down', run: () => movePin(i, 1), disabled: i === last },
+  ];
 };
 
 /** Tree row under a point (for drag-and-drop targets). */

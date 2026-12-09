@@ -2,9 +2,10 @@
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import './styles.css';
-import { api, errText } from './api';
+import { api, errText, type Entry } from './api';
 import {
   copyNames,
+  checkOsClip,
   copyPaths,
   copySel,
   deleteSel,
@@ -32,20 +33,26 @@ import { clear, formatSize, h, on, sep } from './dom';
 import { icon } from './icons';
 import { buildList, isDraggingOut, listFolderAt, onListContext, viewEntries } from './list';
 import { buildJobs, compressPaths, extractArchive, extractTo, isArchive } from './jobs';
-import { buildViewer, openViewer } from './viewer';
 import { closeMenu, openMenu, type MenuItem } from './menu';
 import { buildRightPanel } from './rightpanel';
 import { indexMenuItem, indexProgress, indexStatus } from './indexpanel';
-import { clipboard, cwd, entries, history, selection, settings, sortBy, updateSettings, type SortKey, type ViewMode } from './store';
+import { clipboard, cwd, entries, history, osClip, selection, settings, sortBy, updateSettings, type SortKey, type ViewMode } from './store';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { buildTitlebar } from './window';
 import { editorItems, loadEditors, openInEditor, preferredEditor } from './editors';
 import { buildTabs, closeTab, cycleTab, initTabs, newTab, tabByNumber } from './tabs';
 import { buildTerminal, openTerminal, toggleTerminal } from './terminal';
 import { initTheme } from './theme';
-import { buildTree, onTreeContext, refreshTreeNode } from './tree';
+import { buildTree, onTreeContext, pinItems, refreshTreeNode, togglePin } from './tree';
 
 let isWindows = true;
+let viewerHost: HTMLElement;
+// The viewer is loaded on first use (and prefetched when idle), keeping startup light.
+const openViewer = (e: Entry, list: Entry[]): void =>
+  void import('./viewer').then((m) => {
+    m.buildViewer(viewerHost, isWindows);
+    m.openViewer(e, list);
+  });
 let rp: ReturnType<typeof buildRightPanel>;
 const openSettings = (section?: string): void => void import('./settings').then((m) => m.openSettings(section));
 const organiser = () => import('./organise');
@@ -187,7 +194,7 @@ const viewMenu = (x: number, y: number): void => {
 // ── Context menus ───────────────────────────────────────────────────────────
 
 const listMenu = (e: MouseEvent, entry: { path: string; is_dir: boolean } | null): void => {
-  const clip = clipboard.get();
+  const clip = clipboard.get() || osClip.get();
   const dir = cwd.get();
   const items: MenuItem[] = entry
     ? [
@@ -203,6 +210,7 @@ const listMenu = (e: MouseEvent, entry: { path: string; is_dir: boolean } | null
         ...editorItems(entry.path),
         ...(entry.is_dir
           ? [
+              ...pinItems(entry.path),
               indexMenuItem(entry.path),
               { label: 'Sort into library…', run: () => void organiser().then((m) => m.sortFolder(entry.path)) },
             ]
@@ -240,6 +248,7 @@ const listMenu = (e: MouseEvent, entry: { path: string; is_dir: boolean } | null
         { label: 'Open in Terminal', keys: 'Ctrl+`', run: () => terminalHere(dir) },
         ...editorItems(dir),
         { label: 'Copy folder path', run: () => void copyPaths([dir]) },
+        ...pinItems(dir),
         indexMenuItem(dir),
         { label: 'Sort this folder into library…', run: () => void organiser().then((m) => m.sortFolder(dir)) },
         { label: 'Move history…', run: () => void organiser().then((m) => m.moveHistory()) },
@@ -252,11 +261,11 @@ const listMenu = (e: MouseEvent, entry: { path: string; is_dir: boolean } | null
 };
 
 const treeMenu = (e: MouseEvent, path: string, isDir: boolean): void => {
-  const clip = clipboard.get();
+  const clip = clipboard.get() || osClip.get();
   openMenu(e.clientX, e.clientY, [
     { label: 'Open', run: () => void openEntry({ path, is_dir: isDir }) },
     ...(isDir ? [{ label: 'Open in new tab', run: () => newTab(path, false) }] : []),
-    ...(isDir ? [{ label: 'Open in Terminal', run: () => terminalHere(path) }, ...editorItems(path), indexMenuItem(path)] : []),
+    ...(isDir ? [{ label: 'Open in Terminal', run: () => terminalHere(path) }, ...editorItems(path), ...pinItems(path), indexMenuItem(path)] : []),
     ...(isDir && clip ? [{ label: 'Paste into folder', run: () => void paste(path) }] : []),
     'sep',
     { label: 'Copy path', run: () => void copyPaths([path]) },
@@ -380,7 +389,11 @@ const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
       if (ed) openInEditor(ed.id, cwd.get());
       else toast('No code editor found (VS Code, Cursor, VSCodium, Windsurf, Zed).', 'error');
     }
-    else if (ctrl && k.toLowerCase() === 'c') copySel(false);
+    else if (ctrl && !e.shiftKey && k.toLowerCase() === 'd') {
+      // Pin the selected folder, or the current one.
+      const sel = selectedEntries();
+      togglePin(sel.length === 1 && sel[0].is_dir ? sel[0].path : cwd.get());
+    } else if (ctrl && k.toLowerCase() === 'c') copySel(false);
     else if (ctrl && k.toLowerCase() === 'x') copySel(true);
     else if (ctrl && k.toLowerCase() === 'v') void paste();
     else if (ctrl && k.toLowerCase() === 'a') selectAll();
@@ -490,7 +503,7 @@ const start = async (): Promise<void> => {
   settings.sub(applyPanels);
 
   buildList(center);
-  buildViewer(center, isWindows);
+  viewerHost = center;
   ui.preview = preview;
   ui.view = async (path: string): Promise<void> => {
     const list = viewEntries();
@@ -520,6 +533,11 @@ const start = async (): Promise<void> => {
   on(window, 'contextmenu', (e) => e.preventDefault()); // no browser menu anywhere
 
   void loadEditors();
+  // Warm the lazy chunks once the window is idle, so first use is instant.
+  const warm = (): void => (void Promise.all([import('./viewer'), import('./chat')]), checkOsClip());
+  on(window, 'focus', checkOsClip);
+  if ('requestIdleCallback' in window) requestIdleCallback(warm, { timeout: 4000 });
+  else setTimeout(warm, 2000);
   const places = await api.places();
   const home = places.find((p) => p.kind === 'home') ?? places[0];
   if (home) await initTabs(home.path);

@@ -5,6 +5,7 @@ const P: Record<string, string> = {
   drive: '<rect x="1.5" y="5" width="13" height="6" rx="1"/><path d="M11.5 8h.01"/>',
   home: '<path d="M2 7.5 8 2.5l6 5"/><path d="M3.5 6.5v7h9v-7"/>',
   chevron: '<path d="m6 3.5 4.5 4.5L6 12.5"/>',
+  pin: '<path d="M6 1.5h4M6.5 1.5v4L4 8.5h8L9.5 5.5v-4M8 8.5v6"/>',
   back: '<path d="M13 8H3M7.5 3.5 3 8l4.5 4.5"/>',
   forward: '<path d="M3 8h10M8.5 3.5 13 8l-4.5 4.5"/>',
   up: '<path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/>',

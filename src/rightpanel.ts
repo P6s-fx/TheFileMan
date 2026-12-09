@@ -4,7 +4,6 @@ import { ui } from './actions';
 import { icon } from './icons';
 import { buildIndexPanel } from './indexpanel';
 import { buildSearchPanel } from './searchpanel';
-import { buildChatPanel } from './chat';
 
 type TabId = 'index' | 'search' | 'chat';
 
@@ -12,11 +11,13 @@ export type { TabId };
 
 export const buildRightPanel = (host: HTMLElement): { show: (t: TabId) => void; focusSearch: () => void; focusTab: (t: TabId) => void } => {
   const search = buildSearchPanel();
-  const chat = buildChatPanel();
+  // Chat is built on first open: its code and history load only when needed.
+  let chat: { el: HTMLElement; focus: () => void } | null = null;
+  let current: TabId = 'index';
   const panes: Record<TabId, HTMLElement> = {
     index: buildIndexPanel(),
     search: search.el,
-    chat: chat.el,
+    chat: h('div', { class: 'rp-wait' }),
   };
   const tabs: [TabId, string, string][] = [
     ['index', 'Index', 'index'],
@@ -31,9 +32,19 @@ export const buildRightPanel = (host: HTMLElement): { show: (t: TabId) => void; 
       b.classList.toggle('on', id === t);
       b.setAttribute('aria-selected', String(id === t));
     }
+    current = t;
     body.replaceChildren(panes[t]);
     if (t === 'search') search.focus();
-    if (t === 'chat') chat.focus();
+    if (t !== 'chat') return;
+    if (chat) return chat.focus();
+    void import('./chat').then((m) => {
+      chat ??= m.buildChatPanel();
+      panes.chat = chat.el;
+      if (current === 'chat') {
+        body.replaceChildren(chat.el);
+        chat.focus();
+      }
+    });
   };
   for (const [id, label, ic] of tabs) {
     const b = h('button', { role: 'tab', class: 'rp-tab', title: `${label} (Alt+${tabs.findIndex((x) => x[0] === id) + 1})` }, icon(ic), h('span', { text: label }));

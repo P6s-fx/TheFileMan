@@ -13,6 +13,7 @@ const GROUPS: [string, [string, string][]][] = [
       ['Arrows, Page Up/Down, Home/End', 'Move in the file list or folder tree'],
       ['Type letters', 'Jump to a file by name'],
       ['→ / ← in the tree', 'Expand / collapse a folder'],
+      ['Ctrl+D', 'Pin or unpin the selected (or current) folder at the top of the tree'],
     ],
   ],
   [

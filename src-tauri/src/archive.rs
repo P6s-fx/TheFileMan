@@ -290,17 +290,40 @@ pub struct ExtractResult {
     pub skipped: Vec<String>,
 }
 
+/// The UI asks for a password when extraction fails with one of these (A9.5).
+pub const NEED_PASSWORD: &str = "P6:PASSWORD";
+pub const BAD_PASSWORD: &str = "P6:BADPASSWORD";
+
+/// Map a library error to the password markers where it is about the password.
+/// With a password given, a decrypt/checksum failure means the password was wrong.
+fn pw_err(e: String, pw: Option<&str>) -> String {
+    if e == NEED_PASSWORD || e == BAD_PASSWORD || e == "Cancelled" {
+        return e;
+    }
+    let l = e.to_lowercase();
+    if l.contains("password") {
+        return if pw.is_some() { BAD_PASSWORD.into() } else { NEED_PASSWORD.into() };
+    }
+    if pw.is_some() && ["checksum", "crc", "invalid data", "corrupt", "hmac", "lzma", "decompress"].iter().any(|k| l.contains(k)) {
+        return BAD_PASSWORD.into();
+    }
+    e
+}
+
 /// Extract `archive` into `dest` (created if missing). On error or cancel the
-/// files written so far stay, so the user can see what happened.
-pub fn extract(archive: &Path, dest: &Path, ctl: &Ctl) -> Result<ExtractResult, String> {
+/// files written so far stay, so the user can see what happened. `password`
+/// is used for encrypted zip, 7z and rar archives and is never stored.
+pub fn extract(archive: &Path, dest: &Path, ctl: &Ctl, password: Option<&str>) -> Result<ExtractResult, String> {
     let kind = kind_of(archive).ok_or("Not a supported archive")?;
     let size = fs::metadata(archive).map_err(|e| e.to_string())?.len();
-    let mut sink = match kind {
-        Kind::Zip => extract_zip(archive, dest, ctl)?,
-        Kind::SevenZ => extract_7z(archive, dest, ctl)?,
-        Kind::Rar => extract_rar(archive, dest, ctl)?,
-        _ => extract_stream(archive, kind, dest, size, ctl)?,
+    let pw = password.filter(|p| !p.is_empty());
+    let sink = match kind {
+        Kind::Zip => extract_zip(archive, dest, ctl, pw),
+        Kind::SevenZ => extract_7z(archive, dest, ctl, pw),
+        Kind::Rar => extract_rar(archive, dest, ctl, pw),
+        _ => extract_stream(archive, kind, dest, size, ctl),
     };
+    let mut sink = sink.map_err(|e| pw_err(e, pw))?;
     sink.emit("", true);
     Ok(ExtractResult { dest: dest.to_string_lossy().to_string(), files: sink.entries, bytes: sink.written, skipped: std::mem::take(&mut sink.skipped) })
 }
@@ -312,18 +335,34 @@ fn zip_mtime(f: &zip::read::ZipFile<'_, impl Read>) -> Option<std::time::SystemT
     Some(std::time::SystemTime::from(local))
 }
 
-fn extract_zip<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>) -> Result<Sink<'a>, String> {
+fn zip_err(e: zip::result::ZipError) -> String {
+    match e {
+        zip::result::ZipError::UnsupportedArchive(m) if m.contains("assword") => NEED_PASSWORD.into(),
+        zip::result::ZipError::InvalidPassword => BAD_PASSWORD.into(),
+        e => e.to_string(),
+    }
+}
+
+fn extract_zip<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>, pw: Option<&str>) -> Result<Sink<'a>, String> {
     let mut z = zip::ZipArchive::new(BufReader::new(File::open(archive).map_err(|e| e.to_string())?)).map_err(|e| format!("Not a valid ZIP: {}", e))?;
     let total: u64 = (0..z.len()).filter_map(|i| z.by_index_raw(i).ok().map(|f| f.size())).sum();
+    if let Some(p) = pw {
+        // ZipCrypto's header check lets ~1 in 256 wrong passwords through; only the
+        // checksum at the end of an entry catches them. Read the smallest encrypted
+        // entry to nowhere first, so a wrong password writes nothing.
+        let probe = (0..z.len()).filter_map(|i| z.by_index_raw(i).ok().filter(|f| f.encrypted() && !f.is_dir()).map(|f| (f.size(), i))).min();
+        if let Some((_, i)) = probe {
+            let mut f = z.by_index_decrypt(i, p.as_bytes()).map_err(zip_err)?;
+            io::copy(&mut f, &mut io::sink()).map_err(|_| BAD_PASSWORD.to_string())?;
+        }
+    }
     let mut sink = Sink::new(dest, total, ctl)?;
     for i in 0..z.len() {
-        let mut f = z.by_index(i).map_err(|e| {
-            if matches!(e, zip::result::ZipError::UnsupportedArchive(m) if m.contains("assword")) {
-                "This archive is password-protected (not supported yet).".to_string()
-            } else {
-                e.to_string()
-            }
-        })?;
+        let mut f = match pw {
+            Some(p) => z.by_index_decrypt(i, p.as_bytes()),
+            None => z.by_index(i),
+        }
+        .map_err(zip_err)?;
         let name = match f.name() {
             Ok(n) => n.to_string(),
             Err(_) => String::from_utf8_lossy(f.name_raw()).to_string(),
@@ -342,9 +381,10 @@ fn extract_zip<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>) -> Result<Sink
     Ok(sink)
 }
 
-fn extract_7z<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>) -> Result<Sink<'a>, String> {
+fn extract_7z<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>, pw: Option<&str>) -> Result<Sink<'a>, String> {
     use sevenz_rust2::{ArchiveReader, Password};
-    let mut r = ArchiveReader::open(archive, Password::empty()).map_err(|e| seven_err(&e.to_string()))?;
+    let password = pw.map(Password::from).unwrap_or_else(Password::empty);
+    let mut r = ArchiveReader::open(archive, password).map_err(|e| seven_err(&e.to_string(), pw))?;
     let total: u64 = r.archive().files.iter().map(|f| f.size).sum();
     let mut sink = Sink::new(dest, total, ctl)?;
     let mut failure: Option<String> = None;
@@ -368,26 +408,39 @@ fn extract_7z<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>) -> Result<Sink<
     if let Some(e) = failure {
         return Err(e);
     }
-    res.map_err(|e| seven_err(&e.to_string()))?;
+    res.map_err(|e| seven_err(&e.to_string(), pw))?;
     Ok(sink)
 }
 
-fn seven_err(e: &str) -> String {
-    if e.to_lowercase().contains("password") { "This archive is password-protected (not supported yet).".into() } else { format!("Not a valid 7z archive: {}", e) }
+/// With a password given, sevenz reports a wrong one as `MaybeBadPassword(..)`.
+fn seven_err(e: &str, pw: Option<&str>) -> String {
+    match pw_err(e.to_string(), pw) {
+        m if m == NEED_PASSWORD || m == BAD_PASSWORD => m,
+        _ => format!("Not a valid 7z archive: {}", e),
+    }
 }
 
-fn extract_rar<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>) -> Result<Sink<'a>, String> {
-    let rar_err = |e: unrar::error::UnrarError| format!("RAR: {}", e);
+fn extract_rar<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>, pw: Option<&str>) -> Result<Sink<'a>, String> {
+    use unrar::error::Code;
+    let rar_err = |e: unrar::error::UnrarError| match e.code {
+        Code::MissingPassword => NEED_PASSWORD.to_string(),
+        Code::BadPassword => BAD_PASSWORD.to_string(),
+        _ => format!("RAR: {}", e),
+    };
+    let open = || match pw {
+        Some(p) => unrar::Archive::with_password(archive, p),
+        None => unrar::Archive::new(archive),
+    };
     let mut total = 0u64;
-    for e in unrar::Archive::new(archive).as_first_part().open_for_listing().map_err(rar_err)? {
+    for e in open().as_first_part().open_for_listing().map_err(rar_err)? {
         let e = e.map_err(rar_err)?;
-        if e.is_encrypted() {
-            return Err("This archive is password-protected (not supported yet).".into());
+        if e.is_encrypted() && pw.is_none() {
+            return Err(NEED_PASSWORD.into());
         }
         total += e.unpacked_size;
     }
     let mut sink = Sink::new(dest, total, ctl)?;
-    let mut cur = unrar::Archive::new(archive).as_first_part().open_for_processing().map_err(rar_err)?;
+    let mut cur = open().as_first_part().open_for_processing().map_err(rar_err)?;
     while let Some(h) = cur.read_header().map_err(rar_err)? {
         let entry = h.entry();
         let name = entry.filename.to_string_lossy().to_string();
@@ -485,6 +538,12 @@ pub struct Listing {
 }
 
 pub fn list(archive: &Path) -> Result<Listing, String> {
+    list_inner(archive).map_err(|e| {
+        if e == NEED_PASSWORD || e.to_lowercase().contains("password") { "This archive's file names are password-protected. Extract it to enter the password.".into() } else { e }
+    })
+}
+
+fn list_inner(archive: &Path) -> Result<Listing, String> {
     let kind = kind_of(archive).ok_or("Not a supported archive")?;
     let mut entries = Vec::new();
     let mut truncated = false;
@@ -508,7 +567,7 @@ pub fn list(archive: &Path) -> Result<Listing, String> {
             }
         }
         Kind::SevenZ => {
-            let a = sevenz_rust2::Archive::open(archive).map_err(|e| seven_err(&e.to_string()))?;
+            let a = sevenz_rust2::Archive::open(archive).map_err(|e| seven_err(&e.to_string(), None))?;
             for f in &a.files {
                 if !push(f.name.clone(), f.size, f.is_directory) {
                     break;
@@ -688,7 +747,7 @@ mod tests {
         let z = d.join("evil.zip");
         make_zip(&z, &[("../escape.txt", b"bad"), ("ok/inner.txt", b"good"), ("/abs.txt", b"bad")]);
         let out = d.join("out");
-        let r = ctl_run(|c| extract(&z, &out, c)).unwrap();
+        let r = ctl_run(|c| extract(&z, &out, c, None)).unwrap();
         assert!(!d.join("escape.txt").exists());
         assert_eq!(fs::read(out.join("ok").join("inner.txt")).unwrap(), b"good");
         assert_eq!(r.skipped.len(), 2);
@@ -703,7 +762,7 @@ mod tests {
         let out = d.join("out");
         fs::create_dir_all(&out).unwrap();
         fs::write(out.join("f.txt"), b"old").unwrap();
-        ctl_run(|c| extract(&z, &out, c)).unwrap();
+        ctl_run(|c| extract(&z, &out, c, None)).unwrap();
         assert_eq!(fs::read(out.join("f.txt")).unwrap(), b"old");
         assert_eq!(fs::read(out.join("f (2).txt")).unwrap(), b"new");
         let _ = fs::remove_dir_all(&d);
@@ -716,7 +775,7 @@ mod tests {
         make_zip(&z, &[("a.txt", b"1"), ("b.txt", b"2")]);
         let cancel = AtomicBool::new(true);
         let progress = |_: u64, _: u64, _: &str| {};
-        let r = extract(&z, &d.join("out"), &Ctl { cancel: &cancel, progress: &progress });
+        let r = extract(&z, &d.join("out"), &Ctl { cancel: &cancel, progress: &progress }, None);
         assert_eq!(r.unwrap_err(), CANCELLED);
         let _ = fs::remove_dir_all(&d);
     }
@@ -747,7 +806,7 @@ mod tests {
             t.into_inner().unwrap().finish().unwrap();
         }
         let out = d.join("out");
-        let r = ctl_run(|c| extract(&path, &out, c)).unwrap();
+        let r = ctl_run(|c| extract(&path, &out, c, None)).unwrap();
         assert_eq!(fs::read(out.join("dir").join("hello.txt")).unwrap(), b"hello");
         assert!(!d.join("x.txt").exists());
         assert!(!out.join("link").exists());
@@ -764,7 +823,7 @@ mod tests {
         let path = d.join("a.7z");
         sevenz_rust2::compress_to_path(&src, &path).unwrap();
         let out = d.join("out");
-        ctl_run(|c| extract(&path, &out, c)).unwrap();
+        ctl_run(|c| extract(&path, &out, c, None)).unwrap();
         assert_eq!(fs::read(out.join("sub").join("a.txt")).unwrap(), b"seven");
         let l = list(&path).unwrap();
         assert!(l.entries.iter().any(|e| e.name.ends_with("a.txt") && e.size == 5));
@@ -782,7 +841,7 @@ mod tests {
         ctl_run(|c| compress_zip(&[src.clone(), d.join("single.txt")], &out, c)).unwrap();
         assert!(looks_like_zip(&mut File::open(&out).unwrap()));
         let ex = d.join("ex");
-        ctl_run(|c| extract(&out, &ex, c)).unwrap();
+        ctl_run(|c| extract(&out, &ex, c, None)).unwrap();
         assert_eq!(fs::read(ex.join("folder").join("inner").join("x.txt")).unwrap(), b"xyz");
         assert_eq!(fs::read(ex.join("single.txt")).unwrap(), b"one");
         let _ = fs::remove_dir_all(&d);
@@ -795,5 +854,34 @@ mod tests {
         assert_eq!(kind_of(Path::new("x.txt")), None);
         assert_eq!(base_name(Path::new("Report.2024.tar.gz")), "Report.2024");
         assert_eq!(base_name(Path::new("a.zip")), "a");
+    }
+
+    #[test]
+    fn password_zip_asks_rejects_and_extracts() {
+        let d = tmp("pw");
+        let z = d.join("secret.zip");
+        {
+            let mut w = zip::ZipWriter::new(File::create(&z).unwrap());
+            let o = SimpleFileOptions::default().with_aes_encryption(zip::AesMode::Aes256, "open sesame");
+            w.start_file("a.txt", o).unwrap();
+            w.write_all(b"hello").unwrap();
+            w.start_file("big.txt", o).unwrap();
+            w.write_all(&[b'x'; 5000]).unwrap();
+            w.finish().unwrap();
+        }
+        let out = d.join("out");
+        assert_eq!(ctl_run(|c| extract(&z, &out, c, None)).unwrap_err(), NEED_PASSWORD);
+        let bad = d.join("bad");
+        assert_eq!(ctl_run(|c| extract(&z, &bad, c, Some("wrong"))).unwrap_err(), BAD_PASSWORD);
+        assert!(!bad.join("a.txt").exists() && !bad.join("big.txt").exists(), "a wrong password writes nothing");
+        let good = d.join("good");
+        let r = ctl_run(|c| extract(&z, &good, c, Some("open sesame"))).unwrap();
+        assert_eq!(r.files, 2);
+        assert_eq!(fs::read(good.join("a.txt")).unwrap(), b"hello");
+        assert_eq!(pw_err("Invalid checksum".into(), Some("x")), BAD_PASSWORD);
+        assert_eq!(pw_err("Invalid checksum".into(), None), "Invalid checksum");
+        assert_eq!(seven_err("MaybeBadPassword(ChecksumVerificationFailed)", Some("x")), BAD_PASSWORD);
+        assert_eq!(seven_err("PasswordRequired", None), NEED_PASSWORD);
+        let _ = fs::remove_dir_all(&d);
     }
 }

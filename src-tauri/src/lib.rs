@@ -4,6 +4,7 @@
 
 mod ai;
 mod archive;
+mod clip;
 mod content;
 mod dragout;
 mod editors;
@@ -167,6 +168,79 @@ async fn drag_out(window: tauri::WebviewWindow, paths: Vec<String>) -> Res<drago
         })
         .map_err(|e| e.to_string())?;
     rx.await.map_err(|e| e.to_string())?
+}
+
+// ── System clipboard (A2.6) ─────────────────────────────────────────────────
+// Clipboard calls run on the UI thread (GTK requires it; Win32 owns it by window).
+
+async fn on_main<T: Send + 'static>(window: &tauri::WebviewWindow, f: impl FnOnce(isize) -> T + Send + 'static) -> Res<T> {
+    #[cfg(windows)]
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    #[cfg(not(windows))]
+    let hwnd = 0isize;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            let _ = tx.send(f(hwnd));
+        })
+        .map_err(|e| e.to_string())?;
+    rx.await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn clip_set(window: tauri::WebviewWindow, paths: Vec<String>, cut: bool) -> Res<()> {
+    clip::check(&paths)?;
+    // Like drag-out: another app may never move files out of a protected place.
+    let cut = cut && !paths.iter().map(std::path::Path::new).any(|p| fsops::is_protected(p) || p.parent().is_some_and(fsops::is_protected));
+    on_main(&window, move |_h| {
+        #[cfg(windows)]
+        return clip::win_set(_h, &paths, cut);
+        #[cfg(target_os = "linux")]
+        return {
+            clip::gtk_set(&paths, cut);
+            Ok(())
+        };
+        #[cfg(not(any(windows, target_os = "linux")))]
+        Err::<(), String>("Not supported on this system.".into())
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn clip_has(window: tauri::WebviewWindow) -> Res<bool> {
+    on_main(&window, |_h| {
+        #[cfg(windows)]
+        return clip::win_has(_h);
+        #[cfg(target_os = "linux")]
+        return clip::gtk_has();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        false
+    })
+    .await
+}
+
+#[tauri::command]
+async fn clip_get(window: tauri::WebviewWindow) -> Res<Option<clip::ClipFiles>> {
+    on_main(&window, |_h| {
+        #[cfg(windows)]
+        return clip::win_get(_h);
+        #[cfg(target_os = "linux")]
+        return Ok(clip::gtk_get());
+        #[cfg(not(any(windows, target_os = "linux")))]
+        Ok(None)
+    })
+    .await?
+}
+
+#[tauri::command]
+async fn clip_clear(window: tauri::WebviewWindow) -> Res<()> {
+    on_main(&window, |_h| {
+        #[cfg(windows)]
+        clip::win_clear(_h);
+        #[cfg(target_os = "linux")]
+        clip::gtk_clear();
+    })
+    .await
 }
 
 // ── Index + search ──────────────────────────────────────────────────────────
@@ -344,7 +418,7 @@ async fn org_undo(id: String, item: Option<usize>) -> Res<(usize, Vec<String>)> 
 /// Extract an archive. `dest` = None → a new folder next to it named after the
 /// archive ("Extract here"). Returns a job id; progress comes as events.
 #[tauri::command]
-fn extract(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, path: String, dest: Option<String>, force: bool) -> Res<u32> {
+fn extract(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, path: String, dest: Option<String>, force: bool, password: Option<String>) -> Res<u32> {
     abs(&path)?;
     let src = std::path::PathBuf::from(&path);
     archive::kind_of(&src).ok_or("Not a supported archive")?;
@@ -377,7 +451,7 @@ fn extract(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, path: String, dest:
     fsops::guard_writable(&dest, force)?;
     Ok(jobs.inner().spawn(app, move |cancel, progress| {
         let ctl = archive::Ctl { cancel, progress };
-        match archive::extract(&src, &dest, &ctl) {
+        match archive::extract(&src, &dest, &ctl, password.as_deref()) {
             Ok(r) => {
                 let mut msg = format!("Extracted {} items to {}", r.files, fsops::to_string(&dest));
                 if !r.skipped.is_empty() {
@@ -386,8 +460,9 @@ fn extract(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, path: String, dest:
                 Ok((msg, Some(r.dest)))
             }
             Err(e) => {
-                if created && e == "Cancelled" {
-                    let _ = std::fs::remove_dir_all(&dest); // our own fresh folder
+                // Our own fresh folder goes away when nothing useful was extracted.
+                if created && (e == "Cancelled" || e == archive::NEED_PASSWORD || e == archive::BAD_PASSWORD) {
+                    let _ = std::fs::remove_dir_all(&dest);
                 }
                 Err(e)
             }
@@ -610,6 +685,10 @@ pub fn run() {
             watch_dir,
             platform,
             drag_out,
+            clip_set,
+            clip_has,
+            clip_get,
+            clip_clear,
             extract,
             compress,
             archive_list,

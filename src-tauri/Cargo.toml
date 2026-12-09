@@ -1,6 +1,6 @@
 [package]
 name = "p6"
-version = "0.7.0"
+version = "0.8.0"
 description = "P6 File Manager: a fast, minimal, AI-assisted file manager for Windows and Linux"
 authors = ["P6s <info@p6s.in>", "P6 File Manager contributors"]
 license = "MIT"
@@ -72,7 +72,11 @@ strip = true
 
 [target.'cfg(windows)'.dependencies]
 # Native drag of files out of P6 into other apps (Shell SHDoDragDrop).
-windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Ole", "Win32_System_Com", "Win32_System_SystemServices", "Win32_UI_Input_KeyboardAndMouse"] }
+windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Ole", "Win32_System_Com", "Win32_System_SystemServices", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_DataExchange", "Win32_System_Memory"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
 tauri-plugin-single-instance = "2.5.5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# File copy/paste with the system clipboard (A2.6). Same GTK that Tauri already links.
+gtk = "0.19"

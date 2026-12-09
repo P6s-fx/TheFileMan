@@ -162,16 +162,76 @@ impl ContentIndex {
     }
 
     /// BM25 search over name (boosted) and body. Supports "quoted phrases".
+    /// Typo tolerance (A6.6): when the exact words find fewer than
+    /// `FUZZY_BELOW` documents, words of 5+ letters also match indexed words one
+    /// edit away. Exact hits always come first; the extra pass never runs otherwise.
     pub fn search(&self, query: &str, scope: Option<&str>, limit: usize) -> anyhow::Result<Vec<ContentHit>> {
-        let query = query.trim();
-        if query.is_empty() {
+        let clean = sanitize_query(query.trim());
+        if clean.is_empty() {
             return Ok(vec![]);
         }
+        let mut hits = self.run(&clean, scope, limit)?;
+        if hits.len() < FUZZY_BELOW.min(limit)
+            && !clean.contains('"')
+            && let Some(wide) = self.widen(&clean)
+        {
+            for h in self.run(&wide, scope, limit)? {
+                if hits.len() >= limit {
+                    break;
+                }
+                if !hits.iter().any(|x| x.path == h.path) {
+                    hits.push(h);
+                }
+            }
+        }
+        Ok(hits)
+    }
+
+    /// Rewrite `word` as `(word OR near1 OR near2 …)` for each 5+ letter word,
+    /// using indexed words within one edit (the commonest first). None when
+    /// nothing changes. The FST walk is fast and touches no documents.
+    fn widen(&self, clean: &str) -> Option<String> {
+        let searcher = self.reader.searcher();
+        let mut changed = false;
+        let parts: Vec<String> = clean
+            .split_whitespace()
+            .map(|w| {
+                let lw = w.to_lowercase();
+                if lw.chars().count() < 5 || !lw.chars().all(char::is_alphabetic) {
+                    return w.to_string();
+                }
+                let mut near: HashMap<String, u32> = HashMap::new();
+                let Ok(aut) = tantivy::query::FuzzyTermQuery::new(Term::from_field_text(self.f_body, &lw), 1, true).automaton() else { return w.to_string() };
+                for seg in searcher.segment_readers() {
+                    let Ok(inv) = seg.inverted_index(self.f_body) else { continue };
+                    let Ok(mut st) = inv.terms().search(&aut).into_stream() else { continue };
+                    while st.advance() {
+                        if let Ok(t) = std::str::from_utf8(st.key())
+                            && t != lw
+                        {
+                            *near.entry(t.to_string()).or_default() += st.value().doc_freq;
+                        }
+                    }
+                }
+                if near.is_empty() {
+                    return w.to_string();
+                }
+                let mut near: Vec<(String, u32)> = near.into_iter().collect();
+                near.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                changed = true;
+                let alts: Vec<String> = near.into_iter().take(4).map(|(t, _)| t).collect();
+                format!("({w} OR {})", alts.join(" OR "))
+            })
+            .collect();
+        changed.then(|| parts.join(" "))
+    }
+
+    fn run(&self, clean: &str, scope: Option<&str>, limit: usize) -> anyhow::Result<Vec<ContentHit>> {
         let searcher = self.reader.searcher();
         let mut qp = QueryParser::for_index(&self.index, vec![self.f_name, self.f_body]);
         qp.set_field_boost(self.f_name, 2.0);
         qp.set_conjunction_by_default();
-        let (q, _errors) = qp.parse_query_lenient(&sanitize_query(query));
+        let (q, _errors) = qp.parse_query_lenient(clean);
         let scope_prefix = scope.map(crate::names::dir_prefix);
         // Fetch extra when filtering by folder.
         let fetch = if scope_prefix.is_some() { limit * 8 } else { limit };
@@ -230,6 +290,9 @@ impl ContentIndex {
 
 /// The query syntax is for people, not tantivy's full grammar: keep words and
 /// "phrases", drop characters that would make the parser fail.
+/// Fewer exact hits than this → also try words one typo away.
+const FUZZY_BELOW: usize = 5;
+
 fn sanitize_query(q: &str) -> String {
     let quotes = q.matches('"').count();
     q.chars()
@@ -273,6 +336,13 @@ mod tests {
         assert!(c.is_current(a, 1) && !c.is_current(a, 9));
         // Odd input must not error.
         assert!(c.search("AND OR ( ] :: \"", None, 10).is_ok());
+        // Typo tolerance (A6.6): one wrong letter per long word still finds it, highlighted.
+        let t = c.search("registraton certficate", None, 10).unwrap();
+        assert_eq!(t.first().map(|h| h.path.as_str()), Some(a));
+        assert!(!t[0].highlights.is_empty());
+        // Exact matches rank before near ones; short words are never widened.
+        assert_eq!(c.search("renewal", None, 10).unwrap()[0].path, r"T:\Other\notes.txt");
+        assert!(c.search("acmx", None, 10).unwrap().is_empty());
         c.remove_tree(r"T:\Legal");
         c.commit().unwrap();
         c.reader.reload().unwrap();

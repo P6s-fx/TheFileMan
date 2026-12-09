@@ -3469,7 +3469,7 @@ dependencies = [
 
 [[package]]
 name = "p6"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3480,6 +3480,7 @@ dependencies = [
  "dirs",
  "flate2",
  "getrandom 0.3.4",
+ "gtk",
  "keyring",
  "lzma-rust2 0.26.0",
  "notify",

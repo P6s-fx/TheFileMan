@@ -73,6 +73,8 @@ P6 can do three risky things at once: it browses and changes files, it runs a te
 - API keys are stored with `keyring`: Windows Credential Manager, or Linux Secret Service (GNOME Keyring / KWallet). If no keychain is available on Linux, P6 refuses to store the key and explains why. It never falls back to plain text.
 - Once saved, a key never goes back to the WebView; the UI only learns `has_key: true`.
 - Keys are never written to logs, `config.json`, crash reports or chat history. Log lines that contain an HTTP `Authorization` header are scrubbed.
+- **Archive passwords** (A9.5) live only in memory for the one extraction they were typed for. They are never saved, never logged, never sent to the AI, and are not offered again. A wrong password writes nothing to disk; for ZipCrypto, whose header check lets about 1 in 256 wrong passwords through, P6 first decrypts the smallest entry to nowhere and stops on a checksum failure.
+- **System clipboard** (A2.6). P6 puts only file paths on the clipboard, and reads only the file-list formats. Pasted paths are checked like any other IPC argument (absolute, existing), and every copy or move still goes through `fsops` and its protected-path guard. A cut of protected paths is downgraded to a copy.
 - AI calls use HTTPS only, except `localhost` for Ollama and LM Studio.
 
 ## S7. Application hardening (Tauri)

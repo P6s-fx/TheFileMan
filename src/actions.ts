@@ -4,7 +4,7 @@ import { confirmDialog, infoTable, modal, toast } from './dialogs';
 import { extOf, viewKind, type OpenHow } from './filetypes';
 import { baseName, formatDate, formatSize, h, parentOf, samePath } from './dom';
 import { typeLabel } from './icons';
-import { clipboard, cwd, entries, history, selection, settings, updateSettings, type ViewMode } from './store';
+import { clipboard, cwd, entries, history, osClip, selection, settings, updateSettings, type ViewMode } from './store';
 
 /** Hooks filled in by UI modules (avoids import cycles). */
 export const ui = {
@@ -173,14 +173,42 @@ export const copySel = (cut: boolean): void => {
   const paths = selectedPaths();
   if (!paths.length) return;
   clipboard.set({ paths, cut });
+  osSynced = false;
+  // Also on the system clipboard, so Explorer / other apps can paste (A2.6).
+  void api.clipSet(paths, cut).then(() => ((osSynced = true), osClip.set(true)), () => {});
   toast(`${cut ? 'Cut' : 'Copied'} ${paths.length} item${paths.length > 1 ? 's' : ''}`);
 };
 
+/** P6's last copy reached the system clipboard. */
+let osSynced = false;
+
+/** On window focus: is there anything to paste? (One cheap check, no data read.) */
+export const checkOsClip = (): void =>
+  void api.clipHas().then((has) => {
+    osClip.set(has);
+    // Another app replaced the clipboard since P6's copy: drop P6's stale copy too.
+    if (!has && osSynced) clipboard.set(null);
+  }, () => {});
+
 export const paste = async (dest = cwd.get()): Promise<void> => {
-  const clip = clipboard.get();
-  if (!clip || !dest) return;
+  if (!dest) return;
+  // The system clipboard is the source of truth, as in Explorer: files copied in
+  // another app paste here; P6's own copy is the fallback if it can't be read.
+  let clip = clipboard.get();
+  try {
+    const os = await api.clipGet();
+    if (os) clip = os;
+    else if (osSynced) clip = null;
+  } catch {
+    /* keep P6's own copy */
+  }
+  if (!clip) return toast('Nothing to paste');
   await moveOrCopy(clip.paths, dest, clip.cut);
-  if (clip.cut) clipboard.set(null);
+  if (clip.cut) {
+    clipboard.set(null);
+    osClip.set(false);
+    void api.clipClear().catch(() => {});
+  }
 };
 
 export const moveOrCopy = async (paths: string[], dest: string, isMove: boolean): Promise<void> => {

@@ -51,7 +51,7 @@ The *Phase* column refers to [04-ROADMAP.md](04-ROADMAP.md).
 | A2.4 | **Drag and drop** items onto a folder (in the list or in the tree) to move them; hold Ctrl to copy | The drop target is highlighted. A folder can't be dropped into itself. |
 | A2.5 | Drop files from the OS (Explorer, Desktop) into P6 to copy them into the current folder | Uses the Tauri native drop event. |
 | A2.7 | **Drag files out of P6 into other apps** (Explorer, Desktop, mail, chat apps, browser upload areas) | Windows: the Shell's own drag loop (same data as Explorer). Moves out of protected locations are refused. Linux: at the Phase 3 Linux gate. |
-| A2.6 | Copy and paste with the OS clipboard (copy in P6, paste in Explorer, and the reverse) | P1. Windows CF_HDROP; Linux `text/uri-list`. |
+| A2.6 | **Copy and paste with the OS clipboard** (copy in P6, paste in Explorer, and the reverse) | Phase 8. Windows: CF_HDROP plus "Preferred DropEffect" (copy or move). Linux: `x-special/gnome-copied-files`, `text/uri-list` and plain paths. On Paste the system clipboard wins, as in Explorer. A cut of protected paths becomes a copy. |
 
 ### A3. Context menu and file actions (P0, Phase 1)
 Right-click on a file or folder (or Shift+F10 / the Menu key):
@@ -118,7 +118,7 @@ Everything works without a mouse, and the shortcut sheet opens with F1 (or Ctrl+
 | A9.2 | **Compress to ZIP** for any selection | Name clashes become "name (2).zip". |
 | A9.3 | Progress in the status bar, with Cancel | Large archives never block the UI. |
 | A9.4 | **Safe extraction**: entries with absolute paths, `..`, or drive prefixes are skipped ("zip slip"); symlinks are not created; total size and file count are capped (zip-bomb guard); nothing is overwritten | Unit-tested with crafted archives. |
-| A9.5 | Password-protected archives ask for the password | P1. |
+| A9.5 | **Password-protected archives** ask for the password (zip ZipCrypto and AES, 7z including encrypted names, rar) | Phase 8. A wrong password says so and asks again, and writes nothing. The password is kept only in memory for that one extraction: never stored or logged. |
 
 ### A5. Indexing: right panel, tab 1 (P0, Phase 2)
 | # | Feature | Acceptance criteria |
@@ -144,7 +144,7 @@ Everything works without a mouse, and the shortcut sheet opens with F1 (or Ctrl+
 | A6.3 | Filters: `ext:pdf`, `*.docx`, `type:folder`, `type:file`, quoted "exact phrase", scope "this folder only" | — |
 | A6.4 | Keyboard: ↑/↓ to move, Enter to open, Ctrl+Enter to reveal in folder, Ctrl+Shift+C to copy path | — |
 | A6.5 | Ranking: exact name > name prefix > word start > substring > parent folder; recent files get a small boost | Unit-tested. |
-| A6.6 | Typo tolerance (fuzzy match) for names and content | P1. |
+| A6.6 | **Typo tolerance for content search**: when the exact words find fewer than 5 documents, words of 5+ letters also match words one edit away (the 4 most common matches each). Exact matches rank first; a quoted query stays exact. | Phase 8. Typo tolerance for names: not yet. |
 | A6.7 | Semantic search ("documents about employee onboarding") using local embeddings | P2. |
 
 ### A7. AI chat: right panel, tab 3 (P0, Phase 4)
@@ -158,7 +158,7 @@ Everything works without a mouse, and the shortcut sheet opens with F1 (or Ctrl+
 | A7.6 | **Privacy indicator**: a banner shows the provider; "Local only" mode when using Ollama; a per-message "what was sent" view | — |
 | A7.7 | Rate-limit handling: a clear message, plus automatic fallback to the next configured provider | — |
 | A7.7a | **Automatic model choice** (on by default, "Pick automatically" per provider): saving a key lists the provider's models straight away and ranks the chat models (current, fast, tool-capable; embedding, image, audio and similar models are skipped), then pings the top 6 in parallel and uses the best one that answers within 10 s (a model's name does not say whether it is overloaded today). Lists are re-checked in the background every 6 hours. A request that finds a model busy (5xx), retired (404) or slow (20 s) moves to the next ranked model, up to 4, and the model that answered is kept. Typing a model by hand turns auto off. | "Check models" button; the card shows the model in use and when the list was checked. |
-| A7.8 | Streaming answers; Stop button; chat history saved locally; "New chat" | P1 for streaming. |
+| A7.8 | **Streaming answers**; Stop button; chat history saved locally; "New chat" | Streaming: Phase 8 (OpenAI-compatible SSE; a provider that answers in one piece still works). |
 
 ---
 
@@ -217,7 +217,7 @@ Everything works without a mouse, and the shortcut sheet opens with F1 (or Ctrl+
 | Feature | Priority |
 |---|---|
 | Properties dialog (size, folder size on demand, dates, attributes) | P1 |
-| Bookmarks / pinned folders in the tree | P1 |
+| **Pinned folders** at the top of the tree: "Pin to tree" / Ctrl+D, Unpin, Move pin up/down (keyboard-friendly instead of drag) | Done (Phase 8) |
 | Command palette (Ctrl+Shift+P) | P2 |
 | Batch rename | P2 |
 | Folder size calculation | P2 |

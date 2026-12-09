@@ -1764,6 +1764,15 @@ body.dragging * {
 .ai-thinking {
   color: var(--fg-dim);
 }
+/* Streamed answer text (A7.8): plain text until the final answer replaces it. */
+.ai-live {
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ai-live:empty {
+  display: none;
+}
 .ai-text {
   line-height: 1.5;
   overflow-wrap: anywhere;
