@@ -98,7 +98,7 @@ P6 can do three risky things at once: it browses and changes files, it runs a te
 - Terminal output is never sent to the AI unless the user pastes it into chat.
 
 ## S9. Supply chain and updates
-- `Cargo.lock` and `pnpm-lock.yaml` are committed. CI runs `cargo audit`, `cargo deny check licenses` and `pnpm audit --prod`.
+- `Cargo.lock` and `pnpm-lock.yaml` are committed. The `Dependency audit` workflow runs `cargo audit` and `pnpm audit --prod` every week and on any change to a lockfile, and fails if `THIRD-PARTY-NOTICES.md` is out of date. Licences are reviewed through that file (`scripts/notices.mjs` lists any that are not permissive); `cargo deny` is not set up yet.
 - Dependencies are kept minimal: about 5 runtime npm packages.
 - Updates use the Tauri updater with Ed25519-signed artifacts. The public key is embedded and the private key is kept offline or in a CI secret. Updates are checked at most daily, can be switched off, and the user is asked before installing.
 - Windows releases are code-signed (P1). Linux packages are distributed with checksums.

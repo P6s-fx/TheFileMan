@@ -7,6 +7,7 @@ use std::path::PathBuf;
 /// Result of a drag-out: what the target app did with the files.
 #[derive(serde::Serialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(not(windows), allow(dead_code))] // only the Windows drag loop reports a result
 pub enum DragResult {
     Copy,
     Move,

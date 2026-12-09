@@ -1,0 +1,45 @@
+name: Dependency audit
+
+# Advisories change when new ones are published, not when our code changes,
+# so this runs weekly and when a lockfile changes, not on every push. The
+# third-party notices can only go stale when a lockfile changes, so they are checked here too.
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  pull_request:
+    paths:
+      - 'pnpm-lock.yaml'
+      - 'src-tauri/Cargo.lock'
+  push:
+    branches: [main]
+    paths:
+      - 'pnpm-lock.yaml'
+      - 'src-tauri/Cargo.lock'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - name: npm packages
+        run: pnpm audit --prod
+      # A prebuilt cargo-audit takes seconds; `cargo install` compiled it for minutes.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: Rust crates
+        working-directory: src-tauri
+        run: cargo audit
+      - name: Third-party notices up to date
+        run: |
+          pnpm install --frozen-lockfile --prod --ignore-scripts
+          node scripts/notices.mjs
+          git diff --exit-code THIRD-PARTY-NOTICES.md || { echo "::error::Run 'node scripts/notices.mjs' and commit THIRD-PARTY-NOTICES.md"; exit 1; }

@@ -1,19 +1,91 @@
 name: CI
 
+# Kept lean on purpose (Actions minutes cost money; Windows minutes count double):
+# - runs on pull requests and on main only, so a PR branch is not built twice (push + PR);
+# - skips changes that cannot break the build (docs, README art, branding);
+# - a newer push cancels the run still going for the same PR or branch;
+# - the frontend is checked once, on Linux; Rust is checked on both systems because
+#   each has code the other never compiles;
+# - only main saves the Rust cache, so PR caches never push main's out of the 10 GB limit;
+# - dependency audits run in audit.yml (weekly and when a lockfile changes), not here.
 on:
-  push:
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'branding/**'
+      - '.github/readme/**'
+      - '.github/workflows/contributors.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/audit.yml'
+      - '.github/dependabot.yml'
+      - 'scripts/contributors-map.mjs'
+      - 'LICENSE'
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'branding/**'
+      - '.github/readme/**'
+      - '.github/workflows/contributors.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/audit.yml'
+      - '.github/dependabot.yml'
+      - 'scripts/contributors-map.mjs'
+      - 'LICENSE'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # No debug info in CI: faster builds and a much smaller cache.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
 jobs:
-  build:
+  web:
+    name: Frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm exec vite build
+      - name: Main bundle under 100 KB
+        run: |
+          f=$(ls dist/assets/index-*.js)
+          size=$(stat -c %s "$f")
+          echo "Main bundle: $size bytes"
+          [ "$size" -lt 102400 ] || { echo "::error::Main JS bundle is over 100 KB ($size bytes)"; exit 1; }
+
+  rust:
+    name: Rust (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-24.04]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: src-tauri
     steps:
       - uses: actions/checkout@v4
 
@@ -21,47 +93,29 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev libsecret-1-dev
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev libsecret-1-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
 
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --check
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
+      # The Tauri context reads the frontend folder at compile time; the real
+      # frontend is checked by the Frontend job, so a stub is enough here.
+      - name: Frontend stub
+        run: mkdir -p ../dist && echo '<!doctype html>' > ../dist/index.html
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm exec vite build
-
-      - name: Rust tests
-        working-directory: src-tauri
-        run: cargo test
-
-      - name: Format
-        working-directory: src-tauri
-        run: cargo fmt --check
-
+      # Clippy first: it fails in a fraction of the time a test build takes.
       - name: Clippy
-        working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Dependency audit (npm)
-        run: pnpm audit --prod
-
-      - name: Dependency audit (Rust)
-        if: runner.os == 'Linux'
-        working-directory: src-tauri
-        run: |
-          cargo install cargo-audit --locked
-          cargo audit
+      - name: Tests
+        run: cargo test --locked

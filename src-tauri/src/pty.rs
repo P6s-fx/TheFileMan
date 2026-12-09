@@ -118,11 +118,11 @@ fn detect() -> Vec<ShellSpec> {
         .filter_map(|&(id, name, short)| on_path(id).map(|program| ShellSpec { info: ShellInfo { id, name, short }, program, args: &[], env: &[("TERM", "xterm-256color")] }))
         .collect();
     // The user's login shell goes first, so it is the default.
-    if let Some(n) = login_name {
-        if let Some(i) = out.iter().position(|s| s.info.id == n) {
-            let s = out.remove(i);
-            out.insert(0, s);
-        }
+    if let Some(n) = login_name
+        && let Some(i) = out.iter().position(|s| s.info.id == n)
+    {
+        let s = out.remove(i);
+        out.insert(0, s);
     }
     out
 }

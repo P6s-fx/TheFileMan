@@ -19,6 +19,10 @@ Notable changes to P6 File Manager. Versions follow [Semantic Versioning](https:
 ### Fixed
 - A job that ended within a few milliseconds could stay "running" in the status bar forever.
 - A wrong 7z password now says "Wrong password" instead of asking as if none had been given.
+- Linux build: three clippy warnings in Linux-only code (terminal shell order, drag-out, editor detection) failed CI.
+
+### Project
+- Leaner CI: runs on pull requests and `main` only (not twice per PR), skips docs-only changes, cancels superseded runs, checks the frontend once, and keeps the Rust cache within GitHub's limit. Dependency audits and the third-party notices check moved to a weekly workflow that also runs when a lockfile changes.
 
 ## [0.7.0] - 2026-12-08
 
