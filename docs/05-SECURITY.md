@@ -73,6 +73,8 @@ P6 can do three risky things at once: it browses and changes files, it runs a te
 - API keys are stored with `keyring`: Windows Credential Manager, or Linux Secret Service (GNOME Keyring / KWallet). If no keychain is available on Linux, P6 refuses to store the key and explains why. It never falls back to plain text.
 - Once saved, a key never goes back to the WebView; the UI only learns `has_key: true`.
 - Keys are never written to logs, `config.json`, crash reports or chat history. Log lines that contain an HTTP `Authorization` header are scrubbed.
+- **Archive passwords** (A9.5) live only in memory for the one extraction they were typed for. They are never saved, never logged, never sent to the AI, and are not offered again. A wrong password writes nothing to disk; for ZipCrypto, whose header check lets about 1 in 256 wrong passwords through, P6 first decrypts the smallest entry to nowhere and stops on a checksum failure.
+- **System clipboard** (A2.6). P6 puts only file paths on the clipboard, and reads only the file-list formats. Pasted paths are checked like any other IPC argument (absolute, existing), and every copy or move still goes through `fsops` and its protected-path guard. A cut of protected paths is downgraded to a copy.
 - AI calls use HTTPS only, except `localhost` for Ollama and LM Studio.
 
 ## S7. Application hardening (Tauri)
@@ -96,7 +98,7 @@ P6 can do three risky things at once: it browses and changes files, it runs a te
 - Terminal output is never sent to the AI unless the user pastes it into chat.
 
 ## S9. Supply chain and updates
-- `Cargo.lock` and `pnpm-lock.yaml` are committed. CI runs `cargo audit`, `cargo deny check licenses` and `pnpm audit --prod`.
+- `Cargo.lock` and `pnpm-lock.yaml` are committed. The `Dependency audit` workflow runs `cargo audit` and `pnpm audit --prod` every week and on any change to a lockfile, and fails if `THIRD-PARTY-NOTICES.md` is out of date. Licences are reviewed through that file (`scripts/notices.mjs` lists any that are not permissive); `cargo deny` is not set up yet.
 - Dependencies are kept minimal: about 5 runtime npm packages.
 - Updates use the Tauri updater with Ed25519-signed artifacts. The public key is embedded and the private key is kept offline or in a CI secret. Updates are checked at most daily, can be switched off, and the user is asked before installing.
 - Windows releases are code-signed (P1). Linux packages are distributed with checksums.

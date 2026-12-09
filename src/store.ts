@@ -39,6 +39,8 @@ export interface Settings {
   aiCli: string;
   /** Editor id for Ctrl+Shift+E ('' = first installed), B7. */
   editor: string;
+  /** Folders pinned to the top of the tree, in order (B4). */
+  pins: string[];
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -64,6 +66,7 @@ export const DEFAULT_SETTINGS: Settings = {
   openRules: {},
   aiCli: 'claude',
   editor: '',
+  pins: [],
 };
 
 const SETTINGS_KEY = 'p6.settings.v1';
@@ -114,6 +117,8 @@ export const sortBy = new Signal<{ key: SortKey; asc: boolean }>({ key: 'name', 
 
 /** Internal clipboard for cut/copy/paste inside P6. */
 export const clipboard = new Signal<{ paths: string[]; cut: boolean } | null>(null);
+/** The system clipboard holds files (checked on window focus, A2.6). */
+export const osClip = new Signal<boolean>(false);
 
 export const history = { back: [] as string[], forward: [] as string[] };
 

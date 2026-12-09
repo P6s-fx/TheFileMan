@@ -202,8 +202,13 @@ export const api = {
   watchDir: (path: string) => invoke<void>('watch_dir', { path }),
   platform: () => invoke<string>('platform'),
   /** Hand files to the OS drag loop; resolves when dropped or cancelled. */
+  clipSet: (paths: string[], cut: boolean) => invoke<void>('clip_set', { paths, cut }),
+  clipHas: () => invoke<boolean>('clip_has'),
+  clipGet: () => invoke<{ paths: string[]; cut: boolean } | null>('clip_get'),
+  clipClear: () => invoke<void>('clip_clear'),
   dragOut: (paths: string[]) => invoke<'copy' | 'move' | 'link' | 'cancelled'>('drag_out', { paths }),
-  extract: (path: string, dest: string | null, force = false) => invoke<number>('extract', { path, dest, force }),
+  extract: (path: string, dest: string | null, force = false, password: string | null = null) =>
+    invoke<number>('extract', { path, dest, force, password }),
   compress: (paths: string[], force = false) => invoke<number>('compress', { paths, force }),
   archiveList: (path: string) => invoke<ArchiveListing>('archive_list', { path }),
   jobCancel: (id: number) => invoke<void>('job_cancel', { id }),

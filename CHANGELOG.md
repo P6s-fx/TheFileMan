@@ -4,11 +4,25 @@ Notable changes to P6 File Manager. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
-### Project
-- New README: animated app preview, pipeline diagram, and a contributor map with the initiator in the centre. The map redraws itself after every push to `main` (`scripts/contributors-map.mjs`, `Contributor map` workflow).
+## [0.8.0] - 2026-12-09
+
+### Added
+- Pinned folders at the top of the tree: "Pin to tree" or Ctrl+D, Unpin, and Move pin up/down.
+- Copy and paste with the system clipboard: files copied or cut in P6 paste in Explorer (or a Linux file manager), and files copied there paste in P6.
+- Password-protected archives (zip, 7z, rar) ask for the password and ask again if it is wrong. The password is never saved.
+- Chat answers stream in as they are written.
+- Content search forgives typos: when few documents match exactly, words one letter off also match. Exact matches still come first; put a word in quotes to turn this off.
+
+### Changed
+- Faster start: the viewer and the chat panel load the first time they are needed, so the start-up script shrank from 97 KB to 89 KB.
 
 ### Fixed
-- The Rust tests now pass on Linux, so CI and the release build Linux installers again. The organiser also finds a new folder's parent the same way on every system.
+- A job that ended within a few milliseconds could stay "running" in the status bar forever.
+- A wrong 7z password now says "Wrong password" instead of asking as if none had been given.
+- Linux build: three clippy warnings in Linux-only code (terminal shell order, drag-out, editor detection) failed CI.
+
+### Project
+- Leaner CI: runs on pull requests and `main` only (not twice per PR), skips docs-only changes, cancels superseded runs, checks the frontend once, and keeps the Rust cache within GitHub's limit. Dependency audits and the third-party notices check moved to a weekly workflow that also runs when a lockfile changes.
 
 ## [0.7.0] - 2026-12-08
 
@@ -27,9 +41,13 @@ First public release.
 - A folder inside an indexed folder offers "Re-index this folder", which refreshes only that folder.
 
 ### Project
+- New README: animated app preview, pipeline diagram, and a contributor map with the initiator in the centre. The map redraws itself after every push to `main` (`scripts/contributors-map.mjs`, `Contributor map` workflow).
 - Published as open source under the MIT License, by P6s: README, contributing guide (DCO), code of conduct, security policy, install guide and release process.
 - Release builds attach `SHA256SUMS.txt`; the app is now named "P6 File Manager" (the executable stays `p6`).
-- New app icon (layered folders); logo files in `branding/`.
+- New app icon (the P6 logo); logo files in `branding/`.
+
+### Fixed
+- The Rust tests now pass on Linux, so CI and the release build Linux installers again. The organiser also finds a new folder's parent the same way on every system.
 
 ### Security
 - Closing a window now closes only that window's terminals; background indexing stops only with the last window.
@@ -50,6 +68,7 @@ First complete build (internal, not published).
 - Keyboard-only use throughout (F1 shows every shortcut).
 - Installers: NSIS and MSI on Windows; AppImage, .deb and .rpm on Linux.
 
-[Unreleased]: https://github.com/P6s-fx/TheFileMan/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/P6s-fx/TheFileMan/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/P6s-fx/TheFileMan/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/P6s-fx/TheFileMan/releases/tag/v0.7.0
 [0.6.0]: (internal build, no tag)

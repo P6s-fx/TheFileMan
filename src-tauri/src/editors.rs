@@ -20,6 +20,7 @@ struct Known {
     id: &'static str,
     name: &'static str,
     /// Windows: GUI executable, relative to %LOCALAPPDATA%\Programs or %ProgramFiles%.
+    #[cfg_attr(not(windows), allow(dead_code))]
     win_exe: &'static str,
     /// Command names on PATH (Linux; on Windows the `bin\<cmd>.cmd` shim leads to the GUI exe).
     cmds: &'static [&'static str],

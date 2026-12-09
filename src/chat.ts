@@ -134,7 +134,7 @@ const sentView = (sent: AiSent[]): HTMLElement => {
 export const buildChatPanel = (): { el: HTMLElement; focus: () => void } => {
   let msgs: Msg[] = [];
   let busy = false;
-  let pending: { steps: HTMLElement; list: string[] } | null = null;
+  let pending: { steps: HTMLElement; list: string[]; live: HTMLElement; think: HTMLElement; text: string; frame: number } | null = null;
 
   const banner = h('div', { class: 'ai-banner' });
   const log = h('div', { class: 'ai-log', 'aria-live': 'polite' });
@@ -211,10 +211,12 @@ export const buildChatPanel = (): { el: HTMLElement; focus: () => void } => {
     input.value = '';
     paint();
     const steps = h('ol');
-    const thinking = h('div', { class: 'ai-msg assistant pending' }, h('div', { class: 'ai-thinking', text: 'Thinking…' }), steps);
+    const think = h('div', { class: 'ai-thinking', text: 'Thinking…' });
+    const live = h('div', { class: 'ai-live' });
+    const thinking = h('div', { class: 'ai-msg assistant pending' }, think, steps, live);
     log.append(thinking);
     log.scrollTop = log.scrollHeight;
-    pending = { steps, list: [] };
+    pending = { steps, list: [], live, think, text: '', frame: 0 };
     setBusy(true);
     try {
       const a = await api.aiChat(history, q, cwd.get() || null);
@@ -222,6 +224,7 @@ export const buildChatPanel = (): { el: HTMLElement; focus: () => void } => {
     } catch (e) {
       msgs.push({ role: 'error', text: errText(e) });
     } finally {
+      if (pending?.frame) cancelAnimationFrame(pending.frame);
       pending = null;
       setBusy(false);
       paint();
@@ -235,6 +238,21 @@ export const buildChatPanel = (): { el: HTMLElement; focus: () => void } => {
     pending.list.push(ev.payload.text);
     pending.steps.append(h('li', { text: ev.payload.text }));
     log.scrollTop = log.scrollHeight;
+  });
+
+  // Streamed answer text (A7.8): painted at most once per frame. The final answer,
+  // with checked file cards, replaces it when the request completes.
+  void listen<{ t?: string; reset?: boolean }>('ai-delta', (ev) => {
+    const p = pending;
+    if (!p) return;
+    p.text = ev.payload.reset ? '' : p.text + (ev.payload.t ?? '');
+    p.frame ||= requestAnimationFrame(() => {
+      p.frame = 0;
+      const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+      p.live.textContent = p.text;
+      p.think.hidden = !!p.text;
+      if (stick) log.scrollTop = log.scrollHeight;
+    });
   });
 
   on(send, 'click', () => (busy ? void api.aiStop() : void ask()));

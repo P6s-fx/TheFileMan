@@ -242,6 +242,35 @@ Rust tests: 33 pass.
 
 ---
 
+## Phase 8: The P1 features (target v0.8.0)
+**Deliverables**
+- B4 **Pinned folders**: "Pin to tree" on any folder (context menu, Ctrl+D); pins appear at the top of the tree, are reordered with "Move pin up/down" (keyboard-usable, unlike drag), and removed with "Unpin". Stored in settings, synced across windows.
+- A2.6 **System clipboard**: Copy/Cut in P6 also put the files on the OS clipboard (Windows CF_HDROP with the drop effect; Linux `text/uri-list` + `x-special/gnome-copied-files`), and Paste in P6 accepts files copied in Explorer or a Linux file manager.
+- A9.5 **Password-protected archives**: zip (ZipCrypto and AES), 7z and rar ask for the password, then extract and list. A wrong password says so and asks again; the password is never stored or logged.
+- A7.8 **Streaming chat**: the answer appears as it is written; Stop cancels the request at once.
+- A6.6 **Typo-tolerant content search**: when the exact words find few documents, words of 5+ letters also match one edit away; exact matches always rank first.
+- B5 (prepared only, needs the owner): Windows code signing and the updater signing key, with the steps written down.
+
+**Exit criteria (performance first)**
+- Main JS bundle stays under 100 KB (97.1 KB before this phase); no new npm dependency.
+- No feature adds work at startup: pins render from settings already loaded, the clipboard is read in full only on Paste (a format check runs when the window gets focus), fuzzy search runs only when exact search finds fewer than 5 documents.
+- Name search p95 stays under 30 ms on 500k entries; a fuzzy content query on the sandbox index answers in under 100 ms.
+- Streaming shows the first words in under 1 s after the provider starts sending, and the UI repaints at most once per animation frame.
+- Every feature is fully keyboard-usable and listed on the F1 sheet; Rust tests and clippy pass on Windows and Linux CI.
+
+**Measured results** (isolated dev build, Windows 11)
+- Bundle 88.6 KB (was 97.1 KB): the viewer and chat now load on first use, warmed in idle time. No new npm dependency.
+- Pins: Ctrl+D pins and unpins; pins survive a restart and reorder from the menu.
+- Clipboard: a file copied in P6 appeared in Windows' file-drop list (copy effect); a file cut in Windows and pasted in P6 was moved, and the clipboard emptied.
+- Password archives (made with 7-Zip: AES zip, ZipCrypto zip, 7z with encrypted names): each asked, said "Wrong password" and wrote nothing on a wrong one, then extracted identical files. Testing found a race (a wrong zip password fails in ~1 ms, before the UI had registered the job) and a 7z wrong password reported as "needs password"; both fixed.
+- Search on a 5,000-file text corpus: typo query p95 7.6 ms, exact query p95 4.6 ms, name search p95 3.6 ms. (The 500k-entry name figure from Phase 7 is unchanged by this phase.)
+- Streaming against a local mock provider: first words on screen 424 ms after Send, then word by word; 33 text updates in 142 frames (never more than one per frame).
+- Rust tests 45 pass (2 ignored); clippy clean.
+
+**Still to check by hand:** clipboard on Linux (GTK), and streaming with each real provider.
+
+---
+
 ## Indicative effort (solo developer with AI assistance)
 | Phase | Estimate |
 |---|---|

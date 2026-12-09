@@ -51,7 +51,30 @@ The version lives in three files and they must match:
   Delete the draft release first if one was created.
 - **A bad release was already published:** never replace its files. Publish a new PATCH version with the fix, and mark the bad release as a pre-release or add a warning to its notes.
 
-## Not set up yet
+## Not set up yet (B5: needs the owner)
 
-- **Windows code signing.** Without a certificate, SmartScreen warns on first download (explained in INSTALL.md). Add the certificate as repository secrets and configure `bundle.windows` signing in `tauri.conf.json` when one is available.
-- **Automatic updates.** Generate a key pair with `pnpm tauri signer generate`, keep the private key secret, and store it as the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets. The release workflow already passes them through.
+Both items need something only the owner can hold: a certificate, and a private key. The steps are below; the code side is small and is done once the owner has them.
+
+### 1. Updater signing key (free, 10 minutes)
+
+The updater refuses any update that is not signed with this key, so it must never leak or be lost (losing it means users must reinstall by hand once).
+
+1. On your own computer, outside the repository:
+   ```
+   pnpm tauri signer generate -w "%USERPROFILE%\.tauri\p6-updater.key"
+   ```
+   Choose a strong password when asked. This writes the private key (`p6-updater.key`) and the public key (`p6-updater.key.pub`).
+2. Back up the private key and its password somewhere safe and offline (a password manager is fine).
+3. In GitHub → repository Settings → Secrets and variables → Actions, add:
+   - `TAURI_SIGNING_PRIVATE_KEY`: the full contents of `p6-updater.key`;
+   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: its password.
+4. Send the maintainer the **public** key (`.pub`) only. The code change then adds `tauri-plugin-updater`, puts the public key in `tauri.conf.json` (`plugins.updater.pubkey`), points it at `https://github.com/P6s-fx/TheFileMan/releases/latest/download/latest.json`, turns on `bundle.createUpdaterArtifacts`, and adds the "Check for updates" setting (off switch; ask before installing).
+
+### 2. Windows code signing (costs money or an application)
+
+Without it, SmartScreen warns on first download (explained in INSTALL.md). Pick one route:
+- **A certificate from a certificate authority** (OV code signing). Since 2023 these come on a hardware token or a cloud HSM, so CI signs through the vendor's cloud signing tool rather than a `.pfx` file.
+- **A cloud signing service** (for example Azure Trusted Signing), where the identity is verified once and CI signs with a service credential.
+- **Free signing for open-source projects** (for example SignPath Foundation), if the project is accepted.
+
+Whichever route: store the credentials as repository secrets, then the release workflow gets one signing step and `tauri.conf.json` gets `bundle.windows.signCommand`. Never commit a certificate, key or password.
