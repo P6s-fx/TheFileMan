@@ -1,5 +1,5 @@
 // Typed wrappers around the Rust commands (src-tauri/src/lib.rs).
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 
 export interface Entry {
   name: string;
@@ -173,6 +173,13 @@ export interface OrgPlan {
   note: string;
 }
 
+export interface DirSize {
+  files: number;
+  dirs: number;
+  bytes: number;
+  skipped: number;
+}
+
 export interface OrgBatch {
   id: string;
   at: number;
@@ -192,6 +199,14 @@ export const api = {
   createFolder: (parent: string, name: string) => invoke<Entry>('create_folder', { parent, name }),
   createFile: (parent: string, name: string) => invoke<Entry>('create_file', { parent, name }),
   rename: (path: string, newName: string) => invoke<Entry>('rename', { path, newName }),
+  renameBatch: (items: [string, string][], force = false) => invoke<Transfer[]>('rename_batch', { items, force }),
+  /** Folder size on demand; `onProgress` gets running totals; cancel with dirSizeCancel(id). */
+  dirSize: (id: number, path: string, onProgress: (s: DirSize) => void) => {
+    const ch = new Channel<DirSize>();
+    ch.onmessage = onProgress;
+    return invoke<DirSize>('dir_size', { id, path, onProgress: ch });
+  },
+  dirSizeCancel: (id: number) => invoke<void>('dir_size_cancel', { id }),
   delete: (paths: string[], permanent: boolean, force = false) =>
     invoke<void>('delete', { paths, permanent, force }),
   transfer: (paths: string[], dest: string, isMove: boolean, force = false) =>

@@ -34,7 +34,7 @@ Compare the file's SHA-256 hash with the line for that file in `SHA256SUMS.txt` 
 Windows (PowerShell):
 
 ```powershell
-Get-FileHash .\P6.File.Manager_0.8.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\P6.File.Manager_0.9.0_x64-setup.exe -Algorithm SHA256
 ```
 
 Linux:

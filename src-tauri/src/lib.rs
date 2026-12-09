@@ -99,6 +99,58 @@ async fn rename(path: String, new_name: String) -> Res<fsops::Entry> {
 }
 
 #[tauri::command]
+async fn rename_batch(items: Vec<(String, String)>, force: bool) -> Res<Vec<fsops::Transfer>> {
+    for (p, _) in &items {
+        abs(p)?;
+    }
+    blocking(move || fsops::rename_batch(&items, force)).await
+}
+
+/// Running folder-size counts, by an id the UI picks, so closing Properties can stop one.
+#[derive(Default)]
+struct SizeJobs(parking_lot::Mutex<std::collections::HashMap<u32, Arc<std::sync::atomic::AtomicBool>>>);
+
+/// Folder size on demand: counts in parallel, sends a running total about 8 times a second.
+#[tauri::command]
+async fn dir_size(jobs: State<'_, SizeJobs>, id: u32, path: String, on_progress: tauri::ipc::Channel<fsops::DirSize>) -> Res<fsops::DirSize> {
+    abs(&path)?;
+    if !Path::new(&path).is_dir() {
+        return Err(format!("Not a folder: {}", path));
+    }
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    jobs.0.lock().insert(id, cancel.clone());
+    let c2 = cancel.clone();
+    let res = blocking(move || {
+        let acc = fsops::SizeCounter::default();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                fsops::dir_size(Path::new(&path), &acc, &c2);
+                done.store(true, std::sync::atomic::Ordering::Release);
+            });
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(125));
+                let _ = on_progress.send(acc.get());
+            }
+        });
+        Ok(acc.get())
+    })
+    .await;
+    jobs.0.lock().remove(&id);
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    res
+}
+
+#[tauri::command]
+fn dir_size_cancel(jobs: State<'_, SizeJobs>, id: u32) {
+    if let Some(c) = jobs.0.lock().get(&id) {
+        c.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[tauri::command]
 async fn delete(paths: Vec<String>, permanent: bool, force: bool) -> Res<()> {
     abs_all(&paths)?;
     blocking(move || fsops::delete(&paths, permanent, force)).await
@@ -667,6 +719,7 @@ pub fn run() {
             std::thread::spawn(move || responder.respond(viewer::serve(&tokens, &req)));
         })
         .manage(watch::DirWatch::default())
+        .manage(SizeJobs::default())
         .manage(windows::Windows::default())
         .invoke_handler(tauri::generate_handler![
             places,
@@ -677,6 +730,9 @@ pub fn run() {
             create_folder,
             create_file,
             rename,
+            rename_batch,
+            dir_size,
+            dir_size_cancel,
             delete,
             transfer,
             open_path,

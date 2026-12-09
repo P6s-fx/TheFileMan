@@ -430,6 +430,7 @@ const onKey = (e: KeyboardEvent): void => {
     if (sel.length === 1) void openEntry(sel[0]);
     else sel.filter((x) => !x.is_dir).forEach((x) => void openEntry(x));
   } else if (k === 'Backspace') goUp();
+  else if (k === 'F2' && selection.get().size > 1) ui.batchRename();
   else if (k === 'F2' && cursor >= 0) startRename(view[cursor].path);
   else if (k.length === 1 && !ctrl && !e.altKey && k !== ' ') {
     clearTimeout(typeAheadTimer);

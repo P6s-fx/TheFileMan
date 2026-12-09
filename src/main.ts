@@ -27,6 +27,7 @@ import {
   selectedEntries,
   terminalHere,
   ui,
+  undoRename,
 } from './actions';
 import { toast } from './dialogs';
 import { clear, formatSize, h, on, sep } from './dom';
@@ -43,6 +44,7 @@ import { editorItems, loadEditors, openInEditor, preferredEditor } from './edito
 import { buildTabs, closeTab, cycleTab, initTabs, newTab, tabByNumber } from './tabs';
 import { buildTerminal, openTerminal, toggleTerminal } from './terminal';
 import { initTheme } from './theme';
+import type { Cmd } from './palette';
 import { buildTree, onTreeContext, pinItems, refreshTreeNode, togglePin } from './tree';
 
 let isWindows = true;
@@ -57,6 +59,13 @@ let rp: ReturnType<typeof buildRightPanel>;
 const openSettings = (section?: string): void => void import('./settings').then((m) => m.openSettings(section));
 const organiser = () => import('./organise');
 const showShortcuts = (): Promise<void> => import('./shortcuts').then((m) => m.showShortcuts());
+const batchRename = (): void => {
+  const sel = selection.get();
+  const items = viewEntries().filter((e) => sel.has(e.path));
+  void import('./rename').then((m) => m.batchRename(items));
+};
+/** Ctrl+Shift+P (commands) and Ctrl+P (recent files). */
+const palette = (commands: boolean): void => void import('./palette').then((m) => m.openPalette(commandList, commands));
 
 // ── Toolbar + breadcrumb ────────────────────────────────────────────────────
 
@@ -228,7 +237,9 @@ const listMenu = (e: MouseEvent, entry: { path: string; is_dir: boolean } | null
         { label: 'Compress to ZIP', run: () => void compressPaths([...selection.get()]) },
         ...(entry.is_dir && clip ? [{ label: 'Paste into folder', run: () => void paste(entry.path) }] : []),
         'sep',
-        { label: 'Rename', keys: 'F2', run: () => ui.startRename(entry.path), disabled: selection.get().size !== 1 },
+        selection.get().size > 1
+          ? { label: 'Rename…', keys: 'F2', run: batchRename }
+          : { label: 'Rename', keys: 'F2', run: () => ui.startRename(entry.path) },
         { label: 'Delete', keys: 'Del', run: () => void deleteSel(false), danger: true },
         'sep',
         { label: 'Copy path', keys: 'Ctrl+Shift+C', run: () => void copyPaths() },
@@ -334,6 +345,68 @@ const buildStatus = (): HTMLElement => {
   return h('footer', { class: 'status' }, left, mid, buildJobs(), right);
 };
 
+// ── Command palette ─────────────────────────────────────────────────────────
+
+let editCrumbs = (): void => {};
+const sortCmd = (key: SortKey, label: string): Cmd => ({ label: `Sort by ${label}`, run: () => sortBy.set({ key, asc: sortBy.get().key === key ? sortBy.get().asc : true }) });
+
+/** Everything the palette can run: built when it opens, so labels reflect the current state. */
+const commandList = (): Cmd[] => {
+  const dir = cwd.get();
+  const sel = selectedEntries();
+  const one = sel.length === 1 ? sel[0] : null;
+  const s = settings.get();
+  const panel = (tab: 'index' | 'search' | 'chat') => (): void => (updateSettings({ rightOpen: true }), rp.focusTab(tab));
+  const ed = preferredEditor();
+  return [
+    { label: 'Recent files', keys: 'Ctrl+P', run: () => palette(false) },
+    { label: 'Search', keys: 'Ctrl+F', run: () => (updateSettings({ rightOpen: true }), rp.focusSearch()) },
+    { label: 'Go back', keys: 'Alt+←', run: goBack },
+    { label: 'Go forward', keys: 'Alt+→', run: goForward },
+    { label: 'Go up one folder', keys: 'Alt+↑', run: goUp },
+    { label: 'Type a path (address bar)', keys: 'Ctrl+L', run: () => editCrumbs() },
+    { label: 'Refresh', keys: 'F5', run: () => void refresh() },
+    { label: 'New folder', keys: 'Ctrl+Shift+N', run: () => void newFolder() },
+    { label: 'New text file', run: () => void newTextFile() },
+    { label: 'Cut', keys: 'Ctrl+X', run: () => copySel(true) },
+    { label: 'Copy', keys: 'Ctrl+C', run: () => copySel(false) },
+    { label: 'Paste', keys: 'Ctrl+V', run: () => void paste() },
+    { label: 'Select all', keys: 'Ctrl+A', run: selectAll },
+    { label: sel.length > 1 ? `Rename ${sel.length} items…` : 'Rename', keys: 'F2', run: () => (sel.length > 1 ? batchRename() : one && ui.startRename(one.path)) },
+    { label: 'Undo rename', keys: 'Ctrl+Z', run: () => void undoRename() },
+    { label: 'Delete (Recycle Bin)', keys: 'Delete', run: () => void deleteSel(false) },
+    { label: 'Delete permanently', keys: 'Shift+Delete', run: () => void deleteSel(true) },
+    { label: 'Copy path', keys: 'Ctrl+Shift+C', run: () => void copyPaths() },
+    { label: 'Copy name', run: () => void copyNames() },
+    { label: 'Compress selection to ZIP', run: () => void compressPaths(sel.map((e) => e.path)) },
+    ...(one && !one.is_dir && isArchive(one.path) ? [{ label: 'Extract here', run: () => void extractArchive(one.path, null) }] : []),
+    { label: 'Properties (folder size)', keys: 'Alt+Enter', run: () => void properties(one?.path ?? dir) },
+    { label: isWindows ? 'Show in Explorer' : 'Show in system file manager', run: () => void reveal(one?.path ?? dir) },
+    { label: 'Pin or unpin folder', keys: 'Ctrl+D', run: () => togglePin(one?.is_dir ? one.path : dir) },
+    { label: 'Show or hide the terminal', keys: 'Ctrl+`', run: () => toggleTerminal(dir) },
+    { label: 'Open in Terminal', run: () => terminalHere(dir) },
+    { label: `Launch AI CLI here (${s.aiCli})`, run: () => void openTerminal(dir, undefined, s.aiCli) },
+    ...(ed ? [{ label: `Open folder in ${ed.name}`, keys: 'Ctrl+Shift+E', run: () => openInEditor(ed.id, dir) }] : []),
+    { label: 'New tab', keys: 'Ctrl+T', run: () => newTab(dir) },
+    { label: 'Close tab', keys: 'Ctrl+W', run: () => closeTab() },
+    { label: 'New window', keys: 'Ctrl+N', run: () => void api.windowNew(dir).catch((er) => toast(errText(er), 'error')) },
+    ...VIEWS.map(([v, label, , keys]) => ({ label: `View: ${label.toLowerCase()}`, keys, run: () => setView(v) })),
+    sortCmd('name', 'name'),
+    sortCmd('modified', 'date modified'),
+    sortCmd('type', 'type'),
+    sortCmd('size', 'size'),
+    { label: s.showHidden ? 'Hide hidden files' : 'Show hidden files', run: () => (updateSettings({ showHidden: !s.showHidden }), void refresh()) },
+    { label: s.rightOpen ? 'Hide right panel' : 'Show right panel', run: () => updateSettings({ rightOpen: !s.rightOpen }) },
+    { label: 'Index panel', keys: 'Alt+1', run: panel('index') },
+    { label: 'Search panel', keys: 'Alt+2', run: panel('search') },
+    { label: 'Chat', keys: 'Alt+3', run: panel('chat') },
+    { label: 'Sort this folder into library…', run: () => void organiser().then((m) => m.sortFolder(dir)) },
+    { label: 'Move history (undo sorting)', run: () => void organiser().then((m) => m.moveHistory()) },
+    { label: 'Settings', keys: 'Ctrl+,', run: () => openSettings() },
+    { label: 'Keyboard shortcuts', keys: 'F1', run: () => void showShortcuts() },
+  ];
+};
+
 // ── Keyboard shortcuts ──────────────────────────────────────────────────────
 
 const isTyping = (): boolean => {
@@ -342,6 +415,7 @@ const isTyping = (): boolean => {
 };
 
 const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
+  editCrumbs = () => crumbs.edit?.();
   on(window, 'keydown', (e) => {
     const ctrl = e.ctrlKey || e.metaKey;
     const k = e.key;
@@ -362,6 +436,8 @@ const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
       return rp.focusSearch();
     }
     if (ctrl && k === 'Tab') return void (e.preventDefault(), cycleTab(e.shiftKey ? -1 : 1));
+    // Not in the terminal: shells use Ctrl+P for history.
+    if (ctrl && !e.altKey && e.code === 'KeyP' && !(e.target as HTMLElement | null)?.closest?.('.terminal')) return void (e.preventDefault(), palette(e.shiftKey));
     if (isTyping() || document.querySelector('.overlay')) return;
     // A pane that handled the key (e.g. opened a menu with Shift+F10) has the last word.
     if (e.defaultPrevented) return;
@@ -397,6 +473,7 @@ const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
     else if (ctrl && k.toLowerCase() === 'x') copySel(true);
     else if (ctrl && k.toLowerCase() === 'v') void paste();
     else if (ctrl && k.toLowerCase() === 'a') selectAll();
+    else if (ctrl && !e.shiftKey && k.toLowerCase() === 'z') void undoRename();
     else if (k === 'Delete') void deleteSel(e.shiftKey);
     else handled = false;
     if (handled) e.preventDefault();
@@ -466,6 +543,7 @@ const start = async (): Promise<void> => {
   paintViewBtn();
   settings.sub(paintViewBtn);
   ui.setView = setView;
+  ui.batchRename = batchRename;
   const toolbar = h(
     'header',
     { class: 'toolbar' },

@@ -105,8 +105,16 @@ fn is_boundary(s: &str, at: usize) -> bool {
 
 /// True when `a` and `b` differ by at most one insert, delete or substitution.
 fn within_one(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        // Fast path (most names): no allocation.
+        return within_one_slice(a.as_bytes(), b.as_bytes());
+    }
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let (short, long) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };
+    within_one_slice(&a, &b)
+}
+
+fn within_one_slice<T: PartialEq>(a: &[T], b: &[T]) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
     if long.len() - short.len() > 1 {
         return false;
     }
@@ -125,7 +133,8 @@ fn within_one(a: &str, b: &str) -> bool {
 
 /// Typo fallback: some word of the name is within one edit of `w`.
 fn fuzzy_word(name: &str, w: &str) -> bool {
-    w.chars().count() >= 4 && name.split(|c: char| !c.is_alphanumeric()).any(|x| within_one(x, w))
+    // Byte lengths more than 4 apart can never be one edit away (a char is at most 4 bytes).
+    w.chars().count() >= 4 && name.split(|c: char| !c.is_alphanumeric()).any(|x| x.len().abs_diff(w.len()) <= 4 && within_one(x, w))
 }
 
 fn score(item: &Item, q: &Query, now_ms: i64, fuzzy: bool) -> Option<i32> {
@@ -268,12 +277,16 @@ impl NameIndex {
         self.rebuild_lookup();
     }
 
-    /// Exact substring matching first; only when nothing matches, retry
-    /// allowing one typo per word (so the fast path stays fast).
+    /// Exact substring matching first; only when it finds fewer than
+    /// `FEW` results, add matches allowing one typo per word (so the fast
+    /// path stays fast). Exact results always come first.
     pub fn search(&self, q: &Query, scope: Option<&str>, limit: usize) -> Vec<Hit> {
-        let hits = self.search_with(q, scope, limit, false);
-        if hits.is_empty() && q.words.iter().any(|w| w.chars().count() >= 4) {
-            return self.search_with(q, scope, limit, true);
+        const FEW: usize = 5;
+        let mut hits = self.search_with(q, scope, limit, false);
+        if hits.len() < FEW.min(limit) && q.words.iter().any(|w| w.chars().count() >= 4) {
+            let seen: std::collections::HashSet<String> = hits.iter().map(|h| h.path.clone()).collect();
+            let more = self.search_with(q, scope, limit, true);
+            hits.extend(more.into_iter().filter(|h| !seen.contains(&h.path)).take(limit - hits.len()));
         }
         hits
     }
@@ -376,10 +389,21 @@ mod tests {
         assert!(within_one("cerrificate", "certificate"));
         assert!(!within_one("cert", "certificate"));
         let n = idx();
-        // Strict match wins; the typo pass runs only when nothing matched.
+        // Strict match first; the typo pass adds results only when exact hits are few.
         assert_eq!(n.search(&Query::parse("nda signd"), None, 10).len(), 1);
         assert!(n.search(&Query::parse("gst certifcate"), None, 10)[0].name.starts_with("GST"));
         assert!(n.search(&Query::parse("pdf xyz"), None, 10).is_empty());
+    }
+
+    #[test]
+    fn few_exact_hits_add_typo_matches_after() {
+        let mut n = NameIndex::default();
+        n.upsert(Item::new("T:\\a\\invoice.pdf".into(), false, 1, 0));
+        n.upsert(Item::new("T:\\a\\invoise.pdf".into(), false, 1, 0));
+        let r = n.search(&Query::parse("invoice"), None, 10);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].name, "invoice.pdf"); // exact first
+        assert_eq!(r[1].name, "invoise.pdf");
     }
 }
 

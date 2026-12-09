@@ -1,9 +1,10 @@
 // File and navigation actions shared by the toolbar, context menus and keyboard.
-import { api, errText, type Entry } from './api';
+import { api, errText, type DirSize, type Entry, type Transfer } from './api';
 import { confirmDialog, infoTable, modal, toast } from './dialogs';
 import { extOf, viewKind, type OpenHow } from './filetypes';
 import { baseName, formatDate, formatSize, h, parentOf, samePath } from './dom';
 import { typeLabel } from './icons';
+import { addRecent } from './recent';
 import { clipboard, cwd, entries, history, osClip, selection, settings, updateSettings, type ViewMode } from './store';
 
 /** Hooks filled in by UI modules (avoids import cycles). */
@@ -18,6 +19,8 @@ export const ui = {
   setView: (_v: ViewMode): void => {},
   preview: (_path: string): void => {},
   selectInList: (_path: string): void => {},
+  /** Batch rename the selection (main.ts, loads rename.ts on demand). */
+  batchRename: (): void => {},
   /** Show a file in the built-in viewer (main.ts). */
   view: async (_path: string): Promise<void> => {},
 };
@@ -130,6 +133,7 @@ export const openEntry = async (e: Pick<Entry, 'path' | 'is_dir'>, how?: OpenHow
   if (e.is_dir) return void (await navigate(e.path));
   let mode: OpenHow | 'choose' | '' = how ?? howToOpen(baseName(e.path));
   if (mode === 'ask') mode = await askOpen(e.path);
+  if (mode) addRecent(e.path);
   if (mode === 'viewer') return ui.view(e.path);
   if (mode === 'system') return openInDefaultApp(e.path);
   if (mode === 'choose') return openWith(e.path);
@@ -269,15 +273,41 @@ export const newTextFile = async (): Promise<void> => {
   }
 };
 
+/** The last rename (single or batch) in this window, for Ctrl+Z. */
+let lastRename: Transfer[] | null = null;
+
 export const renameTo = async (path: string, newName: string): Promise<void> => {
   if (!newName || newName === baseName(path)) return;
   try {
     const e = await api.rename(path, newName);
+    lastRename = [{ from: path, to: e.path }];
     await refresh();
     selection.set(new Set([e.path]));
   } catch (err) {
     toast(errText(err), 'error');
   }
+};
+
+/** Rename many items in one folder (all checked in Rust first). */
+export const renameMany = async (items: [string, string][]): Promise<boolean> => {
+  const done = await withGuard((force) => api.renameBatch(items, force));
+  if (!done) return false;
+  lastRename = done;
+  await refresh();
+  selection.set(new Set(done.map((t) => t.to)));
+  toast(`Renamed ${done.length} item${done.length === 1 ? '' : 's'} (Ctrl+Z to undo)`, 'ok');
+  return true;
+};
+
+export const undoRename = async (): Promise<void> => {
+  const last = lastRename;
+  if (!last) return toast('Nothing to undo');
+  const done = await withGuard((force) => api.renameBatch(last.map((t) => [t.to, baseName(t.from)]), force));
+  if (!done) return;
+  lastRename = null;
+  await refresh();
+  selection.set(new Set(done.map((t) => t.to)));
+  toast(`Undid rename of ${done.length} item${done.length === 1 ? '' : 's'}`, 'ok');
 };
 
 const writeClipboard = async (text: string, label: string): Promise<void> => {
@@ -311,21 +341,38 @@ export const openWith = async (path: string): Promise<void> => {
   }
 };
 
+const sizeText = (bytes: number): string => `${formatSize(bytes)} (${bytes.toLocaleString()} bytes)`;
+
 export const properties = async (path: string): Promise<void> => {
   try {
     const e = await api.stat(path);
-    await modal({
-      title: `${e.name} · Properties`,
-      body: infoTable([
-        ['Name', e.name],
-        ['Type', typeLabel(e.is_dir, e.ext)],
-        ['Location', parentOf(e.path) ?? e.path],
-        ['Size', e.is_dir ? '—' : `${formatSize(e.size)} (${e.size.toLocaleString()} bytes)`],
-        ['Modified', formatDate(e.modified)],
-        ['Hidden', e.hidden ? 'Yes' : 'No'],
-      ]),
-      buttons: [{ label: 'Close', value: 'close', primary: true }],
-    });
+    const table = infoTable([
+      ['Name', e.name],
+      ['Type', typeLabel(e.is_dir, e.ext)],
+      ['Location', parentOf(e.path) ?? e.path],
+      ['Size', e.is_dir ? 'Counting…' : sizeText(e.size)],
+      ...(e.is_dir ? ([['Contains', '']] as [string, string][]) : []),
+      ['Modified', formatDate(e.modified)],
+      ['Hidden', e.hidden ? 'Yes' : 'No'],
+    ]);
+    // Folder size on demand: counted in Rust while the dialog is open, stopped on close.
+    let id = 0;
+    if (e.is_dir) {
+      id = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
+      const [sizeCell, inCell] = [3, 4].map((i) => (table as HTMLTableElement).rows[i].cells[1]);
+      const show = (s: DirSize, done: boolean): void => {
+        sizeCell.textContent = `${sizeText(s.bytes)}${done ? '' : ' …'}`;
+        inCell.textContent = `${s.files.toLocaleString()} files, ${s.dirs.toLocaleString()} folders${s.skipped ? ` (${s.skipped.toLocaleString()} could not be read)` : ''}`;
+      };
+      api.dirSize(id, e.path, (s) => show(s, false)).then(
+        (s) => show(s, true),
+        (er) => {
+          if (errText(er) !== 'Cancelled') sizeCell.textContent = errText(er);
+        },
+      );
+    }
+    await modal({ title: `${e.name} · Properties`, body: table, buttons: [{ label: 'Close', value: 'close', primary: true }] });
+    if (id) void api.dirSizeCancel(id).catch(() => {});
   } catch (err) {
     toast(errText(err), 'error');
   }

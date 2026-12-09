@@ -5,6 +5,7 @@ import { h, on } from './dom';
 import { DEFAULT_SETTINGS, settings, updateSettings, type Settings } from './store';
 import { ACCENT_PRESETS, SELECTION_PRESETS } from './theme';
 import { refresh } from './actions';
+import { clearRecent } from './recent';
 import { api } from './api';
 import { listShells } from './terminal';
 import { buildAiSettings } from './aisettings';
@@ -49,7 +50,7 @@ const colorPicker = (key: 'accent' | 'selection', presets: string[]): HTMLElemen
   return wrap;
 };
 
-const toggle = (key: 'showHidden' | 'showExtensions', after?: () => void): HTMLElement => {
+const toggle = (key: 'showHidden' | 'showExtensions' | 'recentFiles', after?: () => void): HTMLElement => {
   const input = h('input', { type: 'checkbox', class: 'switch', role: 'switch' });
   input.checked = settings.get()[key];
   on(input, 'change', () => {
@@ -57,6 +58,15 @@ const toggle = (key: 'showHidden' | 'showExtensions', after?: () => void): HTMLE
     after?.();
   });
   return input;
+};
+
+const clearRecentBtn = (): HTMLElement => {
+  const b = h('button', { class: 'btn', text: 'Clear list' });
+  on(b, 'click', () => {
+    clearRecent();
+    b.textContent = 'Cleared';
+  });
+  return b;
 };
 
 const fontSize = (): HTMLElement => {
@@ -221,6 +231,7 @@ export const openSettings = (section?: string): void => {
         {},
         row('Show hidden files', 'Dot-files and files with the Hidden or System attribute.', toggle('showHidden', () => void refresh())),
         row('Show file extensions', '', toggle('showExtensions')),
+        row('Remember recent files', 'Files you open from P6, for Ctrl+P. Kept only on this computer.', h('div', { class: 'set-inline' }, toggle('recentFiles', () => settings.get().recentFiles || clearRecent()), clearRecentBtn())),
       ),
     ],
     [

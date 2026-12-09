@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="branding/p6-logo.png" width="120" alt="P6 File Manager logo: a yellow folder in front of a blue one">
+<img src="branding/p6-logo.png" width="120" alt="P6 File Manager logo: an orange folder in front of a white one, with dark pages between">
 
 # P6 File Manager
 

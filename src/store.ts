@@ -41,6 +41,8 @@ export interface Settings {
   editor: string;
   /** Folders pinned to the top of the tree, in order (B4). */
   pins: string[];
+  /** Remember files opened from P6 for Ctrl+P. */
+  recentFiles: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -67,6 +69,7 @@ export const DEFAULT_SETTINGS: Settings = {
   aiCli: 'claude',
   editor: '',
   pins: [],
+  recentFiles: true,
 };
 
 const SETTINGS_KEY = 'p6.settings.v1';
