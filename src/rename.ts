@@ -2,6 +2,7 @@
 // The preview is computed here; Rust re-checks everything and renames (fsops).
 import { renameMany } from './actions';
 import type { Entry } from './api';
+import { titleBar } from './dialogs';
 import { h, on } from './dom';
 import { entries } from './store';
 
@@ -63,7 +64,7 @@ export const batchRename = (items: Entry[]): void => {
   const box = h(
     'div',
     { class: 'modal ren', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Rename items' },
-    h('div', { class: 'modal-title', text: `Rename ${items.length} items` }),
+    titleBar(`Rename ${items.length} items`, () => close()),
     h('div', { class: 'modal-body' }, form, summary, table),
     h('div', { class: 'modal-actions' }, cancel, ok),
   );

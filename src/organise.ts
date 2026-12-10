@@ -3,7 +3,7 @@
 // Loaded lazily. Nothing moves until the user presses Move (Ctrl+Enter).
 import { listen } from '@tauri-apps/api/event';
 import { api, errText, type OrgBatch, type OrgPlan, type PlanRow } from './api';
-import { modal, toast } from './dialogs';
+import { modal, progressDialog, toast } from './dialogs';
 import { baseName, formatDate, h, on } from './dom';
 import { aiConfig, loadAiConfig } from './aistate';
 import { refresh } from './actions';
@@ -24,14 +24,37 @@ const isUnder = (p: string, dir: string): boolean => {
   return a === d || a.startsWith(`${d}/`);
 };
 
+let busy = false;
+
+/** Runs one organiser step behind a progress dialog with Cancel; null when cancelled or failed. */
+const withProgress = async <T>(title: string, work: () => Promise<T>): Promise<T | null> => {
+  busy = true;
+  const dlg = progressDialog(title, () => void api.orgCancel());
+  const un = await listen<{ done: number; total: number; what: string }>('org-progress', (e) => dlg.set(e.payload.what, e.payload.done, e.payload.total));
+  try {
+    return await work();
+  } catch (e) {
+    const msg = errText(e);
+    toast(msg === 'Cancelled' ? 'Stopped. Nothing was moved.' : msg, msg === 'Cancelled' ? 'info' : 'error');
+    return null;
+  } finally {
+    un();
+    dlg.close();
+    busy = false;
+  }
+};
+
 /** Step 1: choose what to sort and where to. */
 export const sortFolder = async (inbox: string): Promise<void> => {
+  if (busy) return void toast('A sort is already running. Wait for it to finish or press Cancel.', 'info');
   const roots = (indexStatus.get()?.roots ?? []).map((r) => r.path);
   if (!roots.length) return void toast('Index your library folder first (Index tab): the organiser learns from the files already filed there.', 'error');
   await loadAiConfig();
   const hasAi = !!aiConfig.get()?.providers.length;
-  const lib = h('select', { class: 'ai-input', 'aria-label': 'Library folder' }, ...roots.map((r) => h('option', { value: r, text: r })));
-  lib.value = roots.find((r) => isUnder(inbox, r)) ?? roots[0];
+  // Never guess the library: a wrong default sends files somewhere the user didn't mean.
+  const home = roots.find((r) => isUnder(inbox, r));
+  const lib = h('select', { class: 'ai-input', 'aria-label': 'Library folder' }, ...(home ? [] : [h('option', { value: '', text: '— Choose where these files should go —' })]), ...roots.map((r) => h('option', { value: r, text: r })));
+  lib.value = home ?? '';
   const useAi = h('input', { type: 'checkbox' });
   useAi.checked = hasAi;
   useAi.disabled = !hasAi;
@@ -40,37 +63,21 @@ export const sortFolder = async (inbox: string): Promise<void> => {
     { class: 'org-start' },
     h('p', {}, 'Sort the files directly inside ', h('strong', { text: inbox }), ' into the library below. You see the plan first; nothing moves until you press Move.'),
     h('label', { class: 'ai-field' }, h('span', { class: 'ai-flabel', text: 'Library' }), lib),
+    home ? null : h('p', { class: 'ai-warn', text: 'This folder is not inside an indexed folder, so choose the library yourself. Files will only go into folders inside it.' }),
     h('label', { class: 'ix-check' }, useAi, h('span', { text: hasAi ? 'Ask the AI as well (reads short excerpts; private folders and sensitive files excluded)' : 'Use AI (set up a provider in Settings → AI)' })),
     h('p', { class: 'ix-dim ix-small', text: 'Without AI, each file goes where similar files already are. Files starting with "_" and hidden files stay put.' }),
   );
-  const v = await modal({ title: 'Sort folder', body, buttons: [{ label: 'Cancel', value: '' }, { label: 'Make plan', value: 'go', primary: true }] });
-  if (v !== 'go') return;
-  const busy = toastProgress('Planning…');
-  try {
-    const plan = await api.orgPlan(inbox, lib.value, useAi.checked);
-    busy.done();
-    if (!plan.rows.length) return void toast('Nothing to sort: the folder has no files (files starting with "_" are skipped).', 'info');
-    await showPlan(plan);
-  } catch (e) {
-    busy.done();
-    toast(errText(e), 'error');
+  for (;;) {
+    const v = await modal({ title: 'Sort folder', body, buttons: [{ label: 'Cancel', value: '' }, { label: 'Make plan', value: 'go', primary: true }] });
+    if (v !== 'go') return;
+    if (lib.value) break;
+    toast('Choose a library folder first.', 'error');
   }
-};
-
-/** A sticky toast that follows org-progress events. */
-const toastProgress = (label: string): { done: () => void } => {
-  const el = h('div', { class: 'toast info', text: label });
-  document.querySelector('.toasts')?.append(el) ?? document.body.append(el);
-  let un: (() => void) | null = null;
-  void listen<{ done: number; total: number }>('org-progress', (e) => {
-    el.textContent = `${label} ${e.payload.done}/${e.payload.total}`;
-  }).then((u) => (un = u));
-  return {
-    done: () => {
-      el.remove();
-      un?.();
-    },
-  };
+  if (busy) return;
+  const plan = await withProgress('Making a sort plan', () => api.orgPlan(inbox, lib.value, useAi.checked));
+  if (!plan) return;
+  if (!plan.rows.length) return void toast('Nothing to sort: the folder has no files (files starting with "_" are skipped).', 'info');
+  await showPlan(plan);
 };
 
 /** Step 2: the plan table. */
@@ -142,24 +149,31 @@ const showPlan = async (plan: OrgPlan): Promise<void> => {
   if ((await p) !== 'move') return;
   const rows = rs.filter((r) => r.check.checked && r.dest.value.trim()).map((r) => ({ from: r.row.from, to_folder: absIn(r.dest.value, lib) }));
   if (!rows.length) return void toast('Nothing selected to move', 'info');
-  try {
-    const b = await api.orgExecute(plan.inbox, lib, rows);
-    void refresh();
-    await showResult(b);
-  } catch (e) {
-    toast(errText(e), 'error');
-  }
+  const b = await withProgress(`Moving ${rows.length} file${rows.length === 1 ? '' : 's'}`, () => api.orgExecute(plan.inbox, lib, rows));
+  void refresh();
+  if (b) await showResult(b);
 };
 
 const showResult = async (b: OrgBatch): Promise<void> => {
+  const n = b.items.length;
+  const stopped = b.failed.filter(([, why]) => why.endsWith('cancelled')).length;
+  const failed = b.failed.filter(([, why]) => !why.endsWith('cancelled'));
   const body = h(
     'div',
-    {},
-    h('p', { text: `Moved ${b.items.length} file${b.items.length === 1 ? '' : 's'}.${b.failed.length ? ` ${b.failed.length} could not be moved:` : ''}` }),
-    b.failed.length ? h('ul', { class: 'org-failed' }, ...b.failed.map(([f, why]) => h('li', { text: `${baseName(f)}: ${why}` }))) : null,
+    { class: 'org-result' },
+    h('p', { text: `Moved ${n} file${n === 1 ? '' : 's'} into ${b.library}.${stopped ? ` Stopped before ${stopped} more.` : ''}` }),
+    n
+      ? h(
+          'ul',
+          { class: 'org-moved' },
+          ...b.items.map((it) => h('li', { title: `${it.from}\n→ ${it.to}` }, h('span', { class: 'org-name', text: baseName(it.from) }), h('span', { class: 'ix-dim', text: ' → ' }), h('span', { text: relTo(it.to, b.library) }))),
+        )
+      : null,
+    failed.length ? h('p', { text: `${failed.length} could not be moved:` }) : null,
+    failed.length ? h('ul', { class: 'org-failed' }, ...failed.map(([f, why]) => h('li', { text: `${baseName(f)}: ${why}` }))) : null,
     h('p', { class: 'ix-dim ix-small', text: 'Undo any time later from the folder menu: Move history.' }),
   );
-  const v = await modal({ title: 'Sorted', body, buttons: [...(b.items.length ? [{ label: 'Undo all', value: 'undo' }] : []), { label: 'Close', value: '', primary: true }] });
+  const v = await modal({ title: 'Sorted', body, buttons: [...(n ? [{ label: 'Undo all', value: 'undo' }] : []), { label: 'Close', value: '', primary: true }] });
   if (v === 'undo') await undo(b.id, null);
 };
 

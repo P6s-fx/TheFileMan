@@ -10,6 +10,7 @@ import { baseName, h, on, parentOf } from './dom';
 import { fileKind, icon } from './icons';
 import { revealInList } from './searchpanel';
 import { cwd } from './store';
+import { indexStatus } from './indexpanel';
 
 const openSettings = (section?: string): void => void import('./settings').then((m) => m.openSettings(section));
 
@@ -146,6 +147,7 @@ export const buildChatPanel = (): { el: HTMLElement; focus: () => void } => {
   const paintBanner = (): void => {
     const c = aiConfig.get();
     const p = c?.providers.find((x) => x.id === c.active) ?? c?.providers[0];
+    send.disabled = !c || !p;
     if (!c || !p) {
       const setup = h('button', { class: 'btn primary', text: 'Set up AI' });
       on(setup, 'click', () => openSettings('AI'));
@@ -184,6 +186,7 @@ export const buildChatPanel = (): { el: HTMLElement; focus: () => void } => {
           h('p', { text: '"Which NDAs were signed in 2025?"' }),
           h('p', { text: '"What does the incubation agreement say about fees?"' }),
           h('p', { class: 'ix-dim', text: 'The assistant can only search and read files in indexed folders. It cannot change, move or delete anything.' }),
+          indexStatus.get()?.roots.length ? null : h('p', { class: 'ai-warn', text: 'Index a folder first (Index tab, Alt+1): the assistant can only see indexed files.' }),
         ),
       );
       return;
@@ -201,11 +204,13 @@ export const buildChatPanel = (): { el: HTMLElement; focus: () => void } => {
     send.textContent = b ? 'Stop' : 'Send';
     send.classList.toggle('primary', !b);
     input.toggleAttribute('readonly', b);
+    fresh.disabled = b;
   };
 
   const ask = async (): Promise<void> => {
     const q = input.value.trim();
     if (!q || busy) return;
+    if (send.disabled) return void banner.querySelector<HTMLButtonElement>('button')?.focus();
     const history = msgs.filter((m) => m.role !== 'error').map((m) => ({ role: m.role, content: m.text }));
     msgs.push({ role: 'user', text: q });
     input.value = '';
@@ -256,12 +261,24 @@ export const buildChatPanel = (): { el: HTMLElement; focus: () => void } => {
   });
 
   on(send, 'click', () => (busy ? void api.aiStop() : void ask()));
+  // New chat keeps the old one for a few seconds: a click on the toast brings it back.
   on(fresh, 'click', () => {
-    if (busy) return;
+    if (busy || !msgs.length) return;
+    const old = msgs;
     msgs = [];
     paint();
     persist();
     input.focus();
+    let restored = false;
+    toast('Chat cleared. Click here to undo.', 'info', 6000);
+    const t = document.querySelector<HTMLElement>('.toasts .toast:last-child');
+    t?.addEventListener('click', () => {
+      if (restored || msgs.length) return;
+      restored = true;
+      msgs = old;
+      paint();
+      persist();
+    });
   });
   on(input, 'keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {

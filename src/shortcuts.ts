@@ -30,7 +30,7 @@ const GROUPS: [string, [string, string][]][] = [
     'Select and edit',
     [
       ['Shift+arrows', 'Extend the selection'],
-      ['Ctrl+Space', 'Add or remove the focused item'],
+      ['Ctrl+Space', 'Peek at the focused file (Settings → Files can make it add/remove the item instead)'],
       ['Ctrl+A', 'Select all'],
       ['Ctrl+C / Ctrl+X / Ctrl+V', 'Copy / cut / paste'],
       ['Ctrl+Shift+C', 'Copy path'],

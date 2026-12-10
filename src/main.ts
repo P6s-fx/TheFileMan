@@ -27,7 +27,7 @@ import {
   selectedEntries,
   terminalHere,
   ui,
-  undoRename,
+  undoLast,
 } from './actions';
 import { toast } from './dialogs';
 import { clear, formatSize, h, on, sep } from './dom';
@@ -240,7 +240,7 @@ const listMenu = (e: MouseEvent, entry: { path: string; is_dir: boolean } | null
         selection.get().size > 1
           ? { label: 'Rename…', keys: 'F2', run: batchRename }
           : { label: 'Rename', keys: 'F2', run: () => ui.startRename(entry.path) },
-        { label: 'Delete', keys: 'Del', run: () => void deleteSel(false), danger: true },
+        { label: 'Delete', keys: 'Delete', run: () => void deleteSel(false), danger: true },
         'sep',
         { label: 'Copy path', keys: 'Ctrl+Shift+C', run: () => void copyPaths() },
         { label: 'Copy name', run: () => void copyNames() },
@@ -262,7 +262,7 @@ const listMenu = (e: MouseEvent, entry: { path: string; is_dir: boolean } | null
         ...pinItems(dir),
         indexMenuItem(dir),
         { label: 'Sort this folder into library…', run: () => void organiser().then((m) => m.sortFolder(dir)) },
-        { label: 'Move history…', run: () => void organiser().then((m) => m.moveHistory()) },
+        { label: 'Move history (undo sorting)…', run: () => void organiser().then((m) => m.moveHistory()) },
         { label: `Launch AI CLI here (${settings.get().aiCli})`, run: () => void openTerminal(dir, undefined, settings.get().aiCli) },
         { label: 'Refresh', keys: 'F5', run: () => void refresh() },
         'sep',
@@ -373,13 +373,20 @@ const commandList = (): Cmd[] => {
     { label: 'Paste', keys: 'Ctrl+V', run: () => void paste() },
     { label: 'Select all', keys: 'Ctrl+A', run: selectAll },
     { label: sel.length > 1 ? `Rename ${sel.length} items…` : 'Rename', keys: 'F2', run: () => (sel.length > 1 ? batchRename() : one && ui.startRename(one.path)) },
-    { label: 'Undo rename', keys: 'Ctrl+Z', run: () => void undoRename() },
+    { label: 'Undo last rename or move', keys: 'Ctrl+Z', run: () => void undoLast() },
     { label: 'Delete (Recycle Bin)', keys: 'Delete', run: () => void deleteSel(false) },
     { label: 'Delete permanently', keys: 'Shift+Delete', run: () => void deleteSel(true) },
     { label: 'Copy path', keys: 'Ctrl+Shift+C', run: () => void copyPaths() },
     { label: 'Copy name', run: () => void copyNames() },
     { label: 'Compress selection to ZIP', run: () => void compressPaths(sel.map((e) => e.path)) },
-    ...(one && !one.is_dir && isArchive(one.path) ? [{ label: 'Extract here', run: () => void extractArchive(one.path, null) }] : []),
+    ...(one && !one.is_dir && isArchive(one.path)
+      ? [
+          { label: 'Extract here', run: () => void extractArchive(one.path, null) },
+          { label: 'Extract to…', run: () => void extractTo(one.path) },
+        ]
+      : []),
+    ...(one?.is_dir ? [{ label: 'Open in new tab', run: () => newTab(one.path, false) }] : []),
+    indexMenuItem(one?.is_dir ? one.path : dir),
     { label: 'Properties (folder size)', keys: 'Alt+Enter', run: () => void properties(one?.path ?? dir) },
     { label: isWindows ? 'Show in Explorer' : 'Show in system file manager', run: () => void reveal(one?.path ?? dir) },
     { label: 'Pin or unpin folder', keys: 'Ctrl+D', run: () => togglePin(one?.is_dir ? one.path : dir) },
@@ -401,7 +408,7 @@ const commandList = (): Cmd[] => {
     { label: 'Search panel', keys: 'Alt+2', run: panel('search') },
     { label: 'Chat', keys: 'Alt+3', run: panel('chat') },
     { label: 'Sort this folder into library…', run: () => void organiser().then((m) => m.sortFolder(dir)) },
-    { label: 'Move history (undo sorting)', run: () => void organiser().then((m) => m.moveHistory()) },
+    { label: 'Move history (undo sorting)…', run: () => void organiser().then((m) => m.moveHistory()) },
     { label: 'Settings', keys: 'Ctrl+,', run: () => openSettings() },
     { label: 'Keyboard shortcuts', keys: 'F1', run: () => void showShortcuts() },
   ];
@@ -470,10 +477,12 @@ const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
       const sel = selectedEntries();
       togglePin(sel.length === 1 && sel[0].is_dir ? sel[0].path : cwd.get());
     } else if (ctrl && k.toLowerCase() === 'c') copySel(false);
+    // Held keys repeat: never repeat an action that changes files.
+    else if (e.repeat && ((ctrl && 'xvz'.includes(k.toLowerCase())) || k === 'Delete')) handled = true;
     else if (ctrl && k.toLowerCase() === 'x') copySel(true);
     else if (ctrl && k.toLowerCase() === 'v') void paste();
     else if (ctrl && k.toLowerCase() === 'a') selectAll();
-    else if (ctrl && !e.shiftKey && k.toLowerCase() === 'z') void undoRename();
+    else if (ctrl && !e.shiftKey && k.toLowerCase() === 'z') void undoLast();
     else if (k === 'Delete') void deleteSel(e.shiftKey);
     else handled = false;
     if (handled) e.preventDefault();
@@ -553,7 +562,7 @@ const start = async (): Promise<void> => {
     iconBtn('refresh', 'Refresh (F5)', () => void refresh()),
     crumbs,
     iconBtn('newfolder', 'New folder (Ctrl+Shift+N)', () => void newFolder()),
-    iconBtn('copy', 'Copy path (Ctrl+Shift+C)', () => void copyPaths()),
+    iconBtn('copy-path', 'Copy path (Ctrl+Shift+C)', () => void copyPaths()),
     viewBtn,
     iconBtn('terminal', 'Terminal (Ctrl+`)', () => toggleTerminal(cwd.get())),
     iconBtn('panel', 'Toggle right panel', () => updateSettings({ rightOpen: !settings.get().rightOpen })),

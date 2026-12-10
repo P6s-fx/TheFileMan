@@ -295,6 +295,30 @@ Rust tests: 33 pass.
 - Palette: 46 commands; "nf" finds New folder first. Recent files: opening a file adds it, Ctrl+Enter shows it in its folder, a missing file is dropped from the list.
 - Rust tests 48 pass (2 ignored); clippy clean.
 
+## Phase 10: Polish and Peek (target v0.10.0) ✅ built 2026-12-10
+Requested after the user's first real use of the organiser (it chose Downloads for a folder on P:, showed no progress, and Undo kept a " (2)" name), plus a UX audit of the whole UI.
+
+**Deliverables**
+- **Organiser you can see and stop**: a progress dialog (what is happening, n of N, Cancel) while planning and while moving; a second start shows "already running". Cancel stops between files; what moved is journaled and undoable.
+- **Organiser result lists every file → destination** (relative to the library), with Undo all.
+- **No silent library**: if the folder is not inside an indexed folder, the user must choose the library; nothing is preselected.
+- **Suspicious destinations are flagged**: junk/temp/code/program folders and folders more than 5 deep are marked "Check this" and left unticked.
+- **Undo restores the original name** when the move had to rename the file to avoid a clash.
+- **Peek** (Ctrl+Space, as in PowerToys Peek): quick preview of the focused file over the list; ← / → next file, Esc / Space / Ctrl+Space closes. Settings → Files: Ctrl+Space = Peek (default) or Add / remove item. PowerToys Peek itself reads only Explorer's selection, so it cannot preview files selected in P6; the built-in Peek replaces it.
+- **Dialogs**: a ✕ in every dialog title (Settings included); Tab stays inside the dialog; focus returns where it was; danger confirms focus Cancel; primary buttons show a visible focus ring.
+- **Safer file actions**: holding Ctrl+V / Ctrl+X / Delete / Ctrl+Z does not repeat; a copy, move or delete in progress shows a sticky note and blocks a second one; Ctrl+Z also undoes the last move (drag, cut/paste).
+- **Smaller fixes from the audit**: gear icon for Settings (was a sun); index progress card updated in place (Pause/Cancel keep focus); Enter on more than 10 files asks first; readable hint text; distinct icons for list view, Copy path and Hide terminal; chat Send disabled with no provider, "New chat" undoable; consistent menu/palette labels and more palette commands; first-letter jump works on ticked menu items; toasts dismiss on click and errors stay while hovered.
+
+**Exit criteria**
+- Main JS bundle stays under 100 KB; no new npm dependency.
+- Rust tests cover cancel-free execute, undo name restore and odd-destination flags; clippy clean.
+- In the isolated dev app (sandbox folders only): plan and move show progress and Cancel; the result lists destinations; a folder outside the index requires a library choice; Ctrl+Space previews and ←/→ moves; Settings closes with ✕; Shift+Del then Enter does not delete.
+
+**Measured results** (isolated dev build, sandbox folders only)
+- Main bundle 98.75 KB (under 100 KB); no new npm dependency.
+- Rust tests 49 pass (2 ignored), including undo name restore and odd-destination flags; clippy clean.
+- Checked in the app: Ctrl+Space previews and → moves to the next file; Settings closes with ✕ and focus returns to the list; "Delete permanently" opens with Cancel focused; a folder outside the index shows "— Choose where these files should go —" and refuses an empty choice; sort → result "notes.txt → Beta\notes.txt" → Undo all moved it back; the progress dialog shows phase, n of N and Cancel.
+
 ---
 
 ## Indicative effort (solo developer with AI assistance)

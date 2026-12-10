@@ -440,19 +440,31 @@ async fn org_plan(app: AppHandle, ai: AiState<'_>, idx: Idx<'_>, inbox: String, 
     abs(&inbox)?;
     abs(&library)?;
     let (ai, idx) = (ai.inner().clone(), idx.inner().clone());
-    organise::plan(&ai, idx, inbox, library, use_ai, |done, total| {
-        let _ = app.emit("org-progress", serde_json::json!({"done": done, "total": total}));
+    organise::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+    organise::plan(&ai, idx, inbox, library, use_ai, org_progress(app)).await
+}
+
+fn org_progress(app: AppHandle) -> organise::Progress {
+    std::sync::Arc::new(move |done, total, what: &str| {
+        let _ = app.emit("org-progress", serde_json::json!({"done": done, "total": total, "what": what}));
     })
-    .await
+}
+
+/// Stops a running plan or move between files; whatever already moved stays journaled.
+#[tauri::command]
+fn org_cancel() {
+    organise::CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Runs only after the user clicks Move in the plan table; every row is re-validated.
 #[tauri::command]
-async fn org_execute(idx: Idx<'_>, inbox: String, library: String, rows: Vec<organise::ExecRow>) -> Res<organise::Batch> {
+async fn org_execute(app: AppHandle, idx: Idx<'_>, inbox: String, library: String, rows: Vec<organise::ExecRow>) -> Res<organise::Batch> {
     abs(&inbox)?;
     abs(&library)?;
     let s = idx.settings();
-    blocking(move || organise::execute(rows, &inbox, &library, &s)).await
+    organise::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+    let p = org_progress(app);
+    blocking(move || organise::execute(rows, &inbox, &library, &s, p)).await
 }
 
 #[tauri::command]
@@ -773,6 +785,7 @@ pub fn run() {
             ai_history_set,
             org_plan,
             org_execute,
+            org_cancel,
             org_journal,
             org_undo,
             mcp_command,

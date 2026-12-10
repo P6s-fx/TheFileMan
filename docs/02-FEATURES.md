@@ -102,7 +102,7 @@ Everything works without a mouse, and the shortcut sheet opens with F1 (or Ctrl+
 ### A8. Built-in viewer (P0, Phase 1.5)
 | # | Feature | Acceptance criteria |
 |---|---|---|
-| A8.1 | **Preview** a file inside P6 (Space, context menu, or the Preview button); ←/→ move to the previous/next file; Esc closes | Opens in < 300 ms for files < 20 MB. |
+| A8.1 | **Preview / Peek** a file inside P6 (Space, Ctrl+Space as in PowerToys Peek, context menu, or the Preview button); ←/→ move to the previous/next file; Esc closes. Settings → Files can give Ctrl+Space back to "add / remove item" | Opens in < 300 ms for files < 20 MB. |
 | A8.2 | Images (png, jpg, gif, webp, bmp, svg, ico, avif), zoom to fit / 100 % | SVG is shown as an image (scripts never run). |
 | A8.3 | PDF | Windows: the WebView's built-in PDF viewer. Linux: extracted text until the Phase 3 Linux gate. |
 | A8.4 | Audio and video (mp3, wav, ogg, flac, m4a, mp4, webm, mkv*) with seeking | Served with HTTP range support. *Codec support depends on the OS. |
@@ -206,6 +206,10 @@ Everything works without a mouse, and the shortcut sheet opens with F1 (or Ctrl+
 - Only files directly in the inbox are sorted. Hidden files and names starting with "_" (notes) stay.
 - Destinations must be inside the library: an existing folder, or one new level under an existing folder.
 - Started from the folder context menu: "Sort into library…" / "Sort this folder into library…". "Move history…" lists every batch with Undo for the batch or for each file.
+- **Visible and stoppable** (Phase 10): planning and moving show a progress dialog with Cancel; a second start is refused. The result lists every file → destination.
+- **No guessed library** (Phase 10): if the inbox is not inside an indexed folder, the user must choose the library.
+- **Odd destinations flagged** (Phase 10): junk, temp, code or program folders, or folders more than 5 deep, are marked "Check this" and left unticked.
+- **Undo restores the original name** when the move had renamed the file to avoid a clash.
 - Optional rules (P2): a "Folder guide" note per library that tells the AI the conventions, for example "`_old` holds superseded versions".
 
 ### B3. Integrations (P1, Phase 6)

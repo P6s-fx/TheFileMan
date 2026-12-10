@@ -4,6 +4,29 @@ Notable changes to P6 File Manager. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-10
+
+### Added
+- Peek: Ctrl+Space shows a quick preview of the focused file, like PowerToys Peek. ← and → go to the next file; Esc closes. Settings → Files can make Ctrl+Space add or remove the item instead.
+- Sorting a folder now shows what it is doing, with a Cancel button, and the result lists where every file went.
+- Ctrl+Z also undoes the last move (drag and drop, or cut and paste).
+- More commands in the palette: Extract to…, Open in new tab, Index this folder.
+
+### Changed
+- The organiser no longer guesses the library for a folder outside your indexed folders: you choose it.
+- Plans flag odd destinations (junk, temp, code or program folders, or very deep folders) for you to check.
+- Every dialog has a ✕ in its title bar; Tab stays inside the dialog.
+- Settings has a gear icon instead of a sun.
+- Opening more than 10 files at once asks first.
+- "New chat" can be undone for a few seconds.
+
+### Fixed
+- Undoing a sort gives a file its original name back if the move had added " (2)".
+- The "Planning…" note of the organiser was invisible.
+- Holding Ctrl+V or Delete repeated the action; a copy, move or delete can no longer be started twice.
+- In "Delete permanently" and other danger dialogs, Enter now cancels instead of confirming.
+- Pause and Cancel in the index progress lost focus and could miss clicks.
+
 ## [0.9.0] - 2026-12-09
 
 ### Added

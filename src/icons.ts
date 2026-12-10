@@ -11,7 +11,8 @@ const P: Record<string, string> = {
   up: '<path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/>',
   refresh: '<path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1"/><path d="M12.5 1.5v3h-3"/>',
   settings:
-    '<circle cx="8" cy="8" r="2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/>',
+    // A gear (8 teeth), not a sun: the old rays read as brightness.
+    '<path d="M6.49 3.34L6.74 1.52L9.26 1.52L9.51 3.34L10.22 3.63L11.69 2.53L13.47 4.31L12.37 5.78L12.66 6.49L14.48 6.74L14.48 9.26L12.66 9.51L12.37 10.22L13.47 11.69L11.69 13.47L10.22 12.37L9.51 12.66L9.26 14.48L6.74 14.48L6.49 12.66L5.78 12.37L4.31 13.47L2.53 11.69L3.63 10.22L3.34 9.51L1.52 9.26L1.52 6.74L3.34 6.49L3.63 5.78L2.53 4.31L4.31 2.53L5.78 3.63Z" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.1"/>',
   terminal: '<rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="m4.5 6 2 2-2 2M8 10.5h3.5"/>',
   panel: '<rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M10 2.5v11"/>',
   search: '<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/>',
@@ -21,7 +22,12 @@ const P: Record<string, string> = {
   copy: '<rect x="5" y="5" width="9" height="9" rx="1"/><path d="M11 5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2"/>',
   close: '<path d="m4 4 8 8M12 4l-8 8"/>',
   down: '<path d="m3.5 6 4.5 4.5L12.5 6"/>',
-  'v-details': '<path d="M2 3.5h12M2 8h12M2 12.5h12"/>',
+  // Bullets on the left so it reads as "list view", not a hamburger menu.
+  'v-details': '<path d="M5.5 3.5h9M5.5 8h9M5.5 12.5h9"/><circle cx="2.5" cy="3.5" r=".6"/><circle cx="2.5" cy="8" r=".6"/><circle cx="2.5" cy="12.5" r=".6"/>',
+  // Hide a bottom panel (not ✕, which on a terminal tab ends the shell).
+  'panel-down': '<rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M1.5 9.5h13M6 5.5l2 2 2-2"/>',
+  // Copy path: a folder path, distinct from Copy (Ctrl+C).
+  'copy-path': '<path d="M2 13 6 3M7 13l4-10"/><path d="M11.5 13h3"/>',
   'v-tiles': '<rect x="1.5" y="2" width="4" height="4" rx=".5"/><path d="M7.5 3h7M7.5 5h4"/><rect x="1.5" y="10" width="4" height="4" rx=".5"/><path d="M7.5 11h7M7.5 13h4"/>',
   'v-icons': '<rect x="1.5" y="1.5" width="5.5" height="5.5" rx=".8"/><rect x="9" y="1.5" width="5.5" height="5.5" rx=".8"/><rect x="1.5" y="9" width="5.5" height="5.5" rx=".8"/><rect x="9" y="9" width="5.5" height="5.5" rx=".8"/>',
   plus: '<path d="M8 3v10M3 8h10"/>',

@@ -1,6 +1,6 @@
 // File and navigation actions shared by the toolbar, context menus and keyboard.
 import { api, errText, type DirSize, type Entry, type Transfer } from './api';
-import { confirmDialog, infoTable, modal, toast } from './dialogs';
+import { confirmDialog, infoTable, modal, sticky, toast } from './dialogs';
 import { extOf, viewKind, type OpenHow } from './filetypes';
 import { baseName, formatDate, formatSize, h, parentOf, samePath } from './dom';
 import { typeLabel } from './icons';
@@ -215,12 +215,24 @@ export const paste = async (dest = cwd.get()): Promise<void> => {
   }
 };
 
+/** True while a copy/move/delete runs: a held key or a second click must not start it again. */
+let working = false;
+
 export const moveOrCopy = async (paths: string[], dest: string, isMove: boolean): Promise<void> => {
-  const done = await withGuard((force) => api.transfer(paths, dest, isMove, force));
-  if (done) {
-    toast(`${isMove ? 'Moved' : 'Copied'} ${done.length} item${done.length === 1 ? '' : 's'}`, 'ok');
-    await refresh();
-    if (samePath(dest, cwd.get())) selection.set(new Set(done.map((t) => t.to)));
+  if (working) return toast('Still working on the last copy, move or delete…');
+  working = true;
+  const note = sticky(`${isMove ? 'Moving' : 'Copying'} ${paths.length} item${paths.length === 1 ? '' : 's'} to ${baseName(dest) || dest}…`);
+  try {
+    const done = await withGuard((force) => api.transfer(paths, dest, isMove, force));
+    if (done) {
+      if (isMove) lastUndo = { kind: 'move', items: done };
+      toast(`${isMove ? 'Moved' : 'Copied'} ${done.length} item${done.length === 1 ? '' : 's'}${isMove ? ' (Ctrl+Z to undo)' : ''}`, 'ok');
+      await refresh();
+      if (samePath(dest, cwd.get())) selection.set(new Set(done.map((t) => t.to)));
+    }
+  } finally {
+    note.remove();
+    working = false;
   }
 };
 
@@ -240,10 +252,16 @@ export const deleteSel = async (permanent: boolean): Promise<void> => {
     const ok = await confirmDialog('Move to Recycle Bin', `Move ${what} to the Recycle Bin?`, 'Move');
     if (!ok) return;
   }
-  const res = await withGuard((force) => api.delete(paths, permanent, force));
-  if (res !== undefined) {
-    toast(permanent ? `Deleted ${what}` : `Moved ${what} to Recycle Bin`, 'ok');
-    await refresh();
+  if (working) return toast('Still working on the last copy, move or delete…');
+  working = true;
+  try {
+    const res = await withGuard((force) => api.delete(paths, permanent, force));
+    if (res !== undefined) {
+      toast(permanent ? `Deleted ${what}` : `Moved ${what} to Recycle Bin`, 'ok');
+      await refresh();
+    }
+  } finally {
+    working = false;
   }
 };
 
@@ -273,14 +291,14 @@ export const newTextFile = async (): Promise<void> => {
   }
 };
 
-/** The last rename (single or batch) in this window, for Ctrl+Z. */
-let lastRename: Transfer[] | null = null;
+/** The last rename or move in this window, for Ctrl+Z. */
+let lastUndo: { kind: 'rename' | 'move'; items: Transfer[] } | null = null;
 
 export const renameTo = async (path: string, newName: string): Promise<void> => {
   if (!newName || newName === baseName(path)) return;
   try {
     const e = await api.rename(path, newName);
-    lastRename = [{ from: path, to: e.path }];
+    lastUndo = { kind: 'rename', items: [{ from: path, to: e.path }] };
     await refresh();
     selection.set(new Set([e.path]));
   } catch (err) {
@@ -292,22 +310,49 @@ export const renameTo = async (path: string, newName: string): Promise<void> => 
 export const renameMany = async (items: [string, string][]): Promise<boolean> => {
   const done = await withGuard((force) => api.renameBatch(items, force));
   if (!done) return false;
-  lastRename = done;
+  lastUndo = { kind: 'rename', items: done };
   await refresh();
   selection.set(new Set(done.map((t) => t.to)));
   toast(`Renamed ${done.length} item${done.length === 1 ? '' : 's'} (Ctrl+Z to undo)`, 'ok');
   return true;
 };
 
-export const undoRename = async (): Promise<void> => {
-  const last = lastRename;
-  if (!last) return toast('Nothing to undo');
-  const done = await withGuard((force) => api.renameBatch(last.map((t) => [t.to, baseName(t.from)]), force));
-  if (!done) return;
-  lastRename = null;
+/** Ctrl+Z: undoes the last rename or move (deleted items are in the Recycle Bin instead). */
+export const undoLast = async (): Promise<void> => {
+  const last = lastUndo;
+  if (!last) return toast('Nothing to undo. Ctrl+Z undoes the last rename or move; deleted items are in the Recycle Bin.');
+  if (working) return toast('Still working on the last copy, move or delete…');
+  if (last.kind === 'rename') {
+    const done = await withGuard((force) => api.renameBatch(last.items.map((t) => [t.to, baseName(t.from)]), force));
+    if (!done) return;
+    lastUndo = null;
+    await refresh();
+    selection.set(new Set(done.map((t) => t.to)));
+    return toast(`Undid rename of ${done.length} item${done.length === 1 ? '' : 's'}`, 'ok');
+  }
+  // A move: send each item back where it came from, then restore its name if the move changed it.
+  const byDir = new Map<string, Transfer[]>();
+  for (const t of last.items) {
+    const d = parentOf(t.from) ?? '';
+    byDir.set(d, [...(byDir.get(d) ?? []), t]);
+  }
+  working = true;
+  let n = 0;
+  try {
+    for (const [dir, ts] of byDir) {
+      if (!dir) continue;
+      const back = await withGuard((force) => api.transfer(ts.map((t) => t.to), dir, true, force));
+      if (!back) break;
+      n += back.length;
+      const fix = back.flatMap((b, i): [string, string][] => (ts[i] && baseName(b.to) !== baseName(ts[i].from) ? [[b.to, baseName(ts[i].from)]] : []));
+      if (fix.length) await api.renameBatch(fix, false).catch(() => {});
+    }
+  } finally {
+    working = false;
+  }
+  lastUndo = null;
   await refresh();
-  selection.set(new Set(done.map((t) => t.to)));
-  toast(`Undid rename of ${done.length} item${done.length === 1 ? '' : 's'}`, 'ok');
+  toast(`Moved ${n} item${n === 1 ? '' : 's'} back`, 'ok');
 };
 
 const writeClipboard = async (text: string, label: string): Promise<void> => {

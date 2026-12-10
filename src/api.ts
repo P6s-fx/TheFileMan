@@ -254,6 +254,7 @@ export const api = {
   orgPlan: (inbox: string, library: string, useAi: boolean) => invoke<OrgPlan>('org_plan', { inbox, library, useAi }),
   orgExecute: (inbox: string, library: string, rows: { from: string; to_folder: string }[]) =>
     invoke<OrgBatch>('org_execute', { inbox, library, rows }),
+  orgCancel: () => invoke<void>('org_cancel'),
   orgJournal: () => invoke<OrgBatch[]>('org_journal'),
   orgUndo: (id: string, item: number | null) => invoke<[number, string[]]>('org_undo', { id, item }),
   startupPath: () => invoke<string | null>('startup_path'),

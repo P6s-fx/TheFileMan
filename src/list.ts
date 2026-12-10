@@ -12,7 +12,7 @@
 import { isEchoOfKeyboardMenu, markKeyboardMenu } from './menu';
 import { api, errText, type Entry } from './api';
 import { goUp, moveOrCopy, openEntry, refresh, renameTo, ui } from './actions';
-import { toast } from './dialogs';
+import { confirmDialog, toast } from './dialogs';
 import { clear, formatDate, formatSize, h, on, samePath } from './dom';
 import { fileKind, icon, typeLabel } from './icons';
 import { clipboard, cwd, entries, selection, settings, sortBy, type SortKey, type ViewMode } from './store';
@@ -423,12 +423,15 @@ const onKey = (e: KeyboardEvent): void => {
   else if (k === 'PageUp') setCursor(cursor - pageRows * cols, e.shiftKey);
   else if (k === 'Home') setCursor(0, e.shiftKey);
   else if (k === 'End') setCursor(view.length - 1, e.shiftKey);
-  else if (k === ' ' && ctrl && cursor >= 0) setCursor(cursor, false, true);
+  else if (k === ' ' && ctrl && cursor >= 0 && settings.get().ctrlSpace === 'select') setCursor(cursor, false, true);
+  else if (k === ' ' && ctrl && cursor >= 0 && !view[cursor].is_dir) ui.preview(view[cursor].path);
   else if (k === ' ' && cursor >= 0 && !view[cursor].is_dir) ui.preview(view[cursor].path);
   else if (k === 'Enter' && cursor >= 0) {
     const sel = view.filter((x) => selection.get().has(x.path));
+    const files = sel.filter((x) => !x.is_dir);
     if (sel.length === 1) void openEntry(sel[0]);
-    else sel.filter((x) => !x.is_dir).forEach((x) => void openEntry(x));
+    else if (files.length > 10) void confirmDialog('Open files', `Open ${files.length} files, each in its own app window?`, 'Open all').then((ok) => ok && files.forEach((x) => void openEntry(x)));
+    else files.forEach((x) => void openEntry(x));
   } else if (k === 'Backspace') goUp();
   else if (k === 'F2' && selection.get().size > 1) ui.batchRename();
   else if (k === 'F2' && cursor >= 0) startRename(view[cursor].path);

@@ -139,7 +139,7 @@ export const openTerminal = async (dir: string, shell = settings.get().shell, ru
 
 export const buildTerminal = (host: HTMLElement, currentDir: () => string): void => {
   const newBtn = h('button', { class: 'icon-btn', title: 'New terminal', 'aria-label': 'New terminal' }, icon('plus'));
-  const hideBtn = h('button', { class: 'icon-btn', title: 'Hide panel (Ctrl+`)', 'aria-label': 'Hide terminal' }, icon('close'));
+  const hideBtn = h('button', { class: 'icon-btn', title: 'Hide panel (Ctrl+`)', 'aria-label': 'Hide terminal' }, icon('panel-down'));
   const pickBtn = h('button', { class: 'icon-btn', title: 'New terminal with…', 'aria-label': 'Choose shell' }, icon('down'));
   on(newBtn, 'click', () => void openTerminal(currentDir()));
   on(pickBtn, 'click', async () => {

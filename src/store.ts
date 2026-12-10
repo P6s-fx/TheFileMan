@@ -43,6 +43,8 @@ export interface Settings {
   pins: string[];
   /** Remember files opened from P6 for Ctrl+P. */
   recentFiles: boolean;
+  /** Ctrl+Space: quick-look Peek (as in PowerToys) or add/remove the focused item. */
+  ctrlSpace: 'peek' | 'select';
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -70,6 +72,7 @@ export const DEFAULT_SETTINGS: Settings = {
   editor: '',
   pins: [],
   recentFiles: true,
+  ctrlSpace: 'peek',
 };
 
 const SETTINGS_KEY = 'p6.settings.v1';

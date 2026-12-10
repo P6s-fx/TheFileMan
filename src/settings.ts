@@ -2,6 +2,7 @@
 import { getVersion } from '@tauri-apps/api/app';
 import { installedEditors } from './editors';
 import { h, on } from './dom';
+import { titleBar, trapFocus } from './dialogs';
 import { DEFAULT_SETTINGS, settings, updateSettings, type Settings } from './store';
 import { ACCENT_PRESETS, SELECTION_PRESETS } from './theme';
 import { refresh } from './actions';
@@ -208,6 +209,7 @@ let open = false;
 export const openSettings = (section?: string): void => {
   if (open) return;
   open = true;
+  const prevFocus = document.activeElement as HTMLElement | null;
   const sections: [string, HTMLElement][] = [
     [
       'Appearance',
@@ -231,6 +233,7 @@ export const openSettings = (section?: string): void => {
         {},
         row('Show hidden files', 'Dot-files and files with the Hidden or System attribute.', toggle('showHidden', () => void refresh())),
         row('Show file extensions', '', toggle('showExtensions')),
+        row('Ctrl+Space', 'Peek shows the focused file in a quick preview, like PowerToys Peek (Space does the same). Ctrl+Click still adds or removes items.', segmented('ctrlSpace', [['peek', 'Peek'], ['select', 'Add / remove item']])),
         row('Remember recent files', 'Files you open from P6, for Ctrl+P. Kept only on this computer.', h('div', { class: 'set-inline' }, toggle('recentFiles', () => settings.get().recentFiles || clearRecent()), clearRecentBtn())),
       ),
     ],
@@ -285,7 +288,7 @@ export const openSettings = (section?: string): void => {
   const box = h(
     'div',
     { class: 'modal settings', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Settings' },
-    h('div', { class: 'modal-title', text: 'Settings' }),
+    titleBar('Settings', () => close()),
     h('div', { class: 'set-wrap' }, nav, content),
     h('div', { class: 'modal-actions' }, reset, done),
   );
@@ -293,12 +296,14 @@ export const openSettings = (section?: string): void => {
   const close = (): void => {
     overlay.remove();
     open = false;
+    prevFocus?.focus();
   };
   on(done, 'click', close);
   on(overlay, 'mousedown', (e) => {
     if (e.target === overlay) close();
   });
   on(overlay, 'keydown', (e) => {
+    trapFocus(box, e);
     if (e.key === 'Escape') {
       e.stopPropagation();
       close();

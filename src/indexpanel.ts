@@ -56,27 +56,30 @@ const btn = (label: string, run: () => void, cls = 'btn'): HTMLButtonElement => 
   return b;
 };
 
-const progressCard = (p: IndexProgress): HTMLElement => {
-  const pct = p.phase === 'content' && p.total ? Math.min(100, (p.done / p.total) * 100) : 0;
-  const label =
-    p.phase === 'names'
-      ? `Reading names · ${n(p.done)} found`
-      : `Reading contents · ${n(p.done)} / ${n(p.total)}${p.rate ? ` · ${p.rate.toFixed(0)}/s` : ''}`;
-  const bar = h('div', { class: `ix-bar${p.phase === 'names' ? ' busy' : ''}` }, h('div', { class: 'ix-fill' }));
-  (bar.firstChild as HTMLElement).style.width = `${pct}%`;
-  return h(
-    'div',
-    { class: 'ix-progress' },
-    h('div', { class: 'ix-row' }, h('strong', { text: baseName(p.root) || p.root }), h('span', { class: 'ix-dim', text: p.paused ? 'Paused' : label })),
-    bar,
-    h('div', { class: 'ix-current', text: p.current, title: p.current }),
-    h(
-      'div',
-      { class: 'ix-actions' },
-      btn(p.paused ? 'Resume' : 'Pause', () => void api.indexPause(!p.paused)),
-      btn('Cancel', () => void api.indexCancel()),
-    ),
-  );
+/**
+ * The progress card is built once per run and then only its text and bar change:
+ * progress arrives every 250 ms, and rebuilding it would steal focus from Pause/Cancel.
+ */
+const progressCard = (): { el: HTMLElement; update: (p: IndexProgress) => void } => {
+  let paused = false;
+  const name = h('strong');
+  const state = h('span', { class: 'ix-dim' });
+  const fill = h('div', { class: 'ix-fill' });
+  const bar = h('div', { class: 'ix-bar' }, fill);
+  const current = h('div', { class: 'ix-current' });
+  const pause = btn('Pause', () => void api.indexPause(!paused));
+  const el = h('div', { class: 'ix-progress' }, h('div', { class: 'ix-row' }, name, state), bar, current, h('div', { class: 'ix-actions' }, pause, btn('Cancel', () => void api.indexCancel())));
+  const update = (p: IndexProgress): void => {
+    paused = p.paused;
+    name.textContent = baseName(p.root) || p.root;
+    state.textContent = p.paused ? 'Paused' : p.phase === 'names' ? `Reading names · ${n(p.done)} found` : `Reading contents · ${n(p.done)} / ${n(p.total)}${p.rate ? ` · ${p.rate.toFixed(0)}/s` : ''}`;
+    bar.classList.toggle('busy', p.phase === 'names');
+    fill.style.width = `${p.phase === 'content' && p.total ? Math.min(100, (p.done / p.total) * 100) : 0}%`;
+    current.textContent = p.current;
+    current.title = p.current;
+    pause.textContent = p.paused ? 'Resume' : 'Pause';
+  };
+  return { el, update };
 };
 
 const STATE: Record<RootStatus['state'], string> = {
@@ -166,8 +169,17 @@ export const buildIndexPanel = (): HTMLElement => {
   const foot = h('div', { class: 'ix-foot ix-dim' });
   root.append(head, progressHost, listHost, foot);
 
+  let card: ReturnType<typeof progressCard> | null = null;
   const paintProgress = (p: IndexProgress | null): void => {
-    progressHost.replaceChildren(...(p ? [progressCard(p)] : []));
+    if (!p) {
+      card = null;
+      return progressHost.replaceChildren();
+    }
+    if (!card) {
+      card = progressCard();
+      progressHost.replaceChildren(card.el);
+    }
+    card.update(p);
   };
 
   const paint = (): void => {
@@ -199,8 +211,9 @@ export const buildIndexPanel = (): HTMLElement => {
   // Inside an already indexed root the button refreshes that folder instead of adding it.
   const paintHere = (): void => {
     const covered = coveringRoot(cwd.get());
-    hereBtn.textContent = covered ? 'Re-index current folder' : 'Index current folder';
-    hereBtn.title = covered ? `Already indexed as part of ${covered}. Re-index reads only new and changed files in this folder.` : '';
+    const here = baseName(cwd.get()) || cwd.get();
+    hereBtn.textContent = covered ? `Re-index "${here}"` : `Index "${here}"`;
+    hereBtn.title = covered ? `Already indexed as part of ${covered}. Re-index reads only new and changed files in this folder.` : cwd.get();
   };
   indexStatus.sub(paint);
   indexStatus.sub(paintHere);
