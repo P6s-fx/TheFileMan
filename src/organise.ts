@@ -3,7 +3,8 @@
 // Loaded lazily. Nothing moves until the user presses Move (Ctrl+Enter).
 import { listen } from '@tauri-apps/api/event';
 import { api, errText, type OrgBatch, type OrgPlan, type PlanRow } from './api';
-import { modal, progressDialog, toast } from './dialogs';
+import { modal, toast } from './dialogs';
+import { notify, progressDialog } from './progress';
 import { baseName, formatDate, h, on } from './dom';
 import { aiConfig, loadAiConfig } from './aistate';
 import { refresh } from './actions';
@@ -26,13 +27,17 @@ const isUnder = (p: string, dir: string): boolean => {
 
 let busy = false;
 
-/** Runs one organiser step behind a progress dialog with Cancel; null when cancelled or failed. */
-const withProgress = async <T>(title: string, work: () => Promise<T>): Promise<T | null> => {
+/**
+ * Runs one organiser step behind a progress dialog (Cancel, Run in background).
+ * Returns null when cancelled or failed; `bg` says whether it finished in the background.
+ */
+const withProgress = async <T>(title: string, work: () => Promise<T>): Promise<{ value: T; bg: boolean } | null> => {
   busy = true;
   const dlg = progressDialog(title, () => void api.orgCancel());
   const un = await listen<{ done: number; total: number; what: string }>('org-progress', (e) => dlg.set(e.payload.what, e.payload.done, e.payload.total));
   try {
-    return await work();
+    const value = await work();
+    return { value, bg: dlg.inBackground() };
   } catch (e) {
     const msg = errText(e);
     toast(msg === 'Cancelled' ? 'Stopped. Nothing was moved.' : msg, msg === 'Cancelled' ? 'info' : 'error');
@@ -74,8 +79,11 @@ export const sortFolder = async (inbox: string): Promise<void> => {
     toast('Choose a library folder first.', 'error');
   }
   if (busy) return;
-  const plan = await withProgress('Making a sort plan', () => api.orgPlan(inbox, lib.value, useAi.checked));
-  if (!plan) return;
+  const done = await withProgress('Making a sort plan', () => api.orgPlan(inbox, lib.value, useAi.checked));
+  if (!done) return;
+  const plan = done.value;
+  // Finished in the background: say so and wait until the user wants to look.
+  if (done.bg && plan.rows.length && !(await notify(`Sort plan for "${baseName(inbox) || inbox}" is ready (${plan.rows.length} files).`, 'Review'))) return;
   if (!plan.rows.length) return void toast('Nothing to sort: the folder has no files (files starting with "_" are skipped).', 'info');
   await showPlan(plan);
 };
@@ -149,9 +157,12 @@ const showPlan = async (plan: OrgPlan): Promise<void> => {
   if ((await p) !== 'move') return;
   const rows = rs.filter((r) => r.check.checked && r.dest.value.trim()).map((r) => ({ from: r.row.from, to_folder: absIn(r.dest.value, lib) }));
   if (!rows.length) return void toast('Nothing selected to move', 'info');
-  const b = await withProgress(`Moving ${rows.length} file${rows.length === 1 ? '' : 's'}`, () => api.orgExecute(plan.inbox, lib, rows));
+  const done = await withProgress(`Moving ${rows.length} file${rows.length === 1 ? '' : 's'}`, () => api.orgExecute(plan.inbox, lib, rows));
   void refresh();
-  if (b) await showResult(b);
+  if (!done) return;
+  const b = done.value;
+  if (done.bg && !(await notify(`Moved ${b.items.length} file${b.items.length === 1 ? '' : 's'} into ${baseName(lib) || lib}.`, 'Show result'))) return;
+  await showResult(b);
 };
 
 const showResult = async (b: OrgBatch): Promise<void> => {

@@ -10,7 +10,7 @@ export const titleBar = (title: string, close: () => void): HTMLElement => {
 };
 
 let toastHost: HTMLElement | null = null;
-const host = (): HTMLElement => {
+export const host = (): HTMLElement => {
   if (!toastHost) {
     toastHost = h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite' });
     document.body.append(toastHost);
@@ -51,47 +51,6 @@ export const trapFocus = (box: HTMLElement, e: KeyboardEvent): void => {
     e.preventDefault();
     first.focus();
   }
-};
-
-/**
- * A blocking "working…" dialog: a title, what is happening now, a bar and Cancel.
- * The overlay also stops the same action being started twice.
- */
-export const progressDialog = (title: string, onCancel: () => void): { set: (what: string, done: number, total: number) => void; close: () => void } => {
-  const what = h('div', { class: 'prog-what', text: 'Starting…' });
-  const fill = h('div', { class: 'prog-fill' });
-  const bar = h('div', { class: 'prog-bar', role: 'progressbar', 'aria-label': title }, fill);
-  const cancel = h('button', { class: 'btn', text: 'Cancel' });
-  const prevFocus = document.activeElement as HTMLElement | null;
-  const stop = (): void => {
-    cancel.disabled = true;
-    cancel.textContent = 'Stopping…';
-    onCancel();
-  };
-  on(cancel, 'click', stop);
-  const box = h('div', { class: 'modal prog', role: 'dialog', 'aria-modal': 'true', 'aria-label': title }, h('div', { class: 'modal-title' }, h('span', { text: title })), h('div', { class: 'modal-body' }, what, bar), h('div', { class: 'modal-actions' }, cancel));
-  const overlay = h('div', { class: 'overlay' }, box);
-  on(overlay, 'keydown', (e) => {
-    trapFocus(box, e);
-    if (e.key === 'Escape') {
-      e.stopPropagation();
-      if (!cancel.disabled) stop();
-    }
-  });
-  document.body.append(overlay);
-  cancel.focus();
-  return {
-    set: (text, done, total) => {
-      what.textContent = total ? `${text} · ${done} of ${total}` : `${text}…`;
-      bar.classList.toggle('indef', !total);
-      fill.style.width = total ? `${Math.min(100, Math.round((done / total) * 100))}%` : '';
-      if (total) bar.setAttribute('aria-valuenow', String(Math.round((done / total) * 100)));
-    },
-    close: () => {
-      overlay.remove();
-      prevFocus?.focus();
-    },
-  };
 };
 
 interface ModalOpts {

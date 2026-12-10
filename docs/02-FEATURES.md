@@ -206,7 +206,7 @@ Everything works without a mouse, and the shortcut sheet opens with F1 (or Ctrl+
 - Only files directly in the inbox are sorted. Hidden files and names starting with "_" (notes) stay.
 - Destinations must be inside the library: an existing folder, or one new level under an existing folder.
 - Started from the folder context menu: "Sort into library…" / "Sort this folder into library…". "Move history…" lists every batch with Undo for the batch or for each file.
-- **Visible and stoppable** (Phase 10): planning and moving show a progress dialog with Cancel; a second start is refused. The result lists every file → destination.
+- **Visible and stoppable** (Phase 10): planning and moving show a progress dialog with Cancel and "Run in background" (status bar item; a notice says when the plan or move is done); a second start is refused. The result lists every file → destination.
 - **No guessed library** (Phase 10): if the inbox is not inside an indexed folder, the user must choose the library.
 - **Odd destinations flagged** (Phase 10): junk, temp, code or program folders, or folders more than 5 deep, are marked "Check this" and left unticked.
 - **Undo restores the original name** when the move had renamed the file to avoid a clash.

@@ -299,7 +299,7 @@ Rust tests: 33 pass.
 Requested after the user's first real use of the organiser (it chose Downloads for a folder on P:, showed no progress, and Undo kept a " (2)" name), plus a UX audit of the whole UI.
 
 **Deliverables**
-- **Organiser you can see and stop**: a progress dialog (what is happening, n of N, Cancel) while planning and while moving; a second start shows "already running". Cancel stops between files; what moved is journaled and undoable.
+- **Organiser you can see and stop**: a progress dialog (what is happening, n of N, Cancel) while planning and while moving; a second start shows "already running". **Run in background** (or Esc) moves it to the status bar with its own ✕; clicking it brings the dialog back, and when the work ends a notice offers "Review" / "Show result" instead of opening the dialog uninvited. Cancel stops between files; what moved is journaled and undoable.
 - **Organiser result lists every file → destination** (relative to the library), with Undo all.
 - **No silent library**: if the folder is not inside an indexed folder, the user must choose the library; nothing is preselected.
 - **Suspicious destinations are flagged**: junk/temp/code/program folders and folders more than 5 deep are marked "Check this" and left unticked.
@@ -315,7 +315,7 @@ Requested after the user's first real use of the organiser (it chose Downloads f
 - In the isolated dev app (sandbox folders only): plan and move show progress and Cancel; the result lists destinations; a folder outside the index requires a library choice; Ctrl+Space previews and ←/→ moves; Settings closes with ✕; Shift+Del then Enter does not delete.
 
 **Measured results** (isolated dev build, sandbox folders only)
-- Main bundle 98.75 KB (under 100 KB); no new npm dependency.
+- Main bundle 97.84 KB (under 100 KB): the progress dialog loads with the organiser. No new npm dependency.
 - Rust tests 49 pass (2 ignored), including undo name restore and odd-destination flags; clippy clean.
 - Checked in the app: Ctrl+Space previews and → moves to the next file; Settings closes with ✕ and focus returns to the list; "Delete permanently" opens with Cancel focused; a folder outside the index shows "— Choose where these files should go —" and refuses an empty choice; sort → result "notes.txt → Beta\notes.txt" → Undo all moved it back; the progress dialog shows phase, n of N and Cancel.
 

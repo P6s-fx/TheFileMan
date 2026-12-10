@@ -1211,6 +1211,17 @@ body.dragging * {
 .job-x:hover {
   color: var(--fg);
 }
+.job-open {
+  color: inherit;
+}
+.job-open:hover {
+  text-decoration: underline;
+}
+.toast-act {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
 
 /* ── Viewer (over the centre pane) ──────────────────────────────────── */
 .viewer {

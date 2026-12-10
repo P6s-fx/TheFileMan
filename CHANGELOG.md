@@ -8,7 +8,7 @@ Notable changes to P6 File Manager. Versions follow [Semantic Versioning](https:
 
 ### Added
 - Peek: Ctrl+Space shows a quick preview of the focused file, like PowerToys Peek. ← and → go to the next file; Esc closes. Settings → Files can make Ctrl+Space add or remove the item instead.
-- Sorting a folder now shows what it is doing, with a Cancel button, and the result lists where every file went.
+- Sorting a folder now shows what it is doing, with a Cancel button, and the result lists where every file went. "Run in background" (or Esc) moves the progress to the status bar; a notice tells you when the plan is ready to review.
 - Ctrl+Z also undoes the last move (drag and drop, or cut and paste).
 - More commands in the palette: Extract to…, Open in new tab, Index this folder.
 
@@ -18,6 +18,7 @@ Notable changes to P6 File Manager. Versions follow [Semantic Versioning](https:
 - Every dialog has a ✕ in its title bar; Tab stays inside the dialog.
 - Settings has a gear icon instead of a sun.
 - Opening more than 10 files at once asks first.
+- Folder tree: clicking the folder that is already open collapses it (click again to expand); the first click still opens and expands it.
 - "New chat" can be undone for a few seconds.
 
 ### Fixed
