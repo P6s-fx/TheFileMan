@@ -4,6 +4,24 @@ Notable changes to P6 File Manager. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-14
+
+### Added
+- New copy and move engine. Every copy or move runs in the status bar with a progress bar, speed, the current file, **Pause/Resume** and **Cancel**. Small files are copied 4 at a time; big files in 1 MB blocks. A move on the same drive is a rename (instant); across drives, each source is removed only after its copy is complete.
+- **Name clash dialog.** When a name is already taken it shows both sides (size, date, which is newer or larger) and asks: Replace, Skip or Keep both (folders: Merge). "Do this for the other clashes" applies one choice to all. A replaced file goes to the Recycle Bin, never lost.
+- Settings → Copy and move: when names clash (Ask, Keep both, Skip); check copies (Off, Quick, Full); one copy at a time.
+- **Crash-safe transfers.** If P6 stops in the middle of a copy or move, the next start offers to resume it (finished files are not copied again) or discard the unfinished part.
+- **Undo and redo for every change, kept across restarts.** Ctrl+Z / Ctrl+Y cover rename, batch rename, move, copy, delete to Recycle Bin, and new folder or file. Undo never overwrites: anything that changed since is skipped with a reason.
+- **History** (palette and folder menu): the last 200 changes, each with Undo or Redo, and a link to the sorting history.
+- **Checksums** in Properties: MD5, SHA-1, SHA-256 or CRC32, with progress, Copy, and "Compare with clipboard".
+- "In use by …": when a file is open in another program, the error names the program (Windows Restart Manager; Linux /proc).
+
+### Changed
+- Opening a slow folder never freezes the window: "Opening …" appears after 400 ms, and clicking somewhere else wins.
+- A network folder (`\\server\share` or a mapped drive) whose server does not answer reports "Can't reach …" within about 2 seconds instead of hanging.
+- The drive list is read without touching any drive, so a disconnected network drive can't slow start-up.
+- Properties loads on demand (smaller start-up bundle).
+
 ## [0.10.0] - 2026-12-10
 
 ### Added
@@ -27,6 +45,8 @@ Notable changes to P6 File Manager. Versions follow [Semantic Versioning](https:
 - Holding Ctrl+V or Delete repeated the action; a copy, move or delete can no longer be started twice.
 - In "Delete permanently" and other danger dialogs, Enter now cancels instead of confirming.
 - Pause and Cancel in the index progress lost focus and could miss clicks.
+- In a narrow window the Size column header spilled over the right panel and the list scrolled sideways. The list now hides Type, then Modified, when there is not enough room.
+- Indexed drive roots showed as "\:P" instead of "P:\" (also the current file while indexing).
 
 ## [0.9.0] - 2026-12-09
 

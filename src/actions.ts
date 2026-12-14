@@ -1,9 +1,8 @@
 // File and navigation actions shared by the toolbar, context menus and keyboard.
-import { api, errText, type DirSize, type Entry, type Transfer } from './api';
-import { confirmDialog, infoTable, modal, sticky, toast } from './dialogs';
+import { api, errText, type Entry } from './api';
+import { confirmDialog, modal, sticky, toast } from './dialogs';
 import { extOf, viewKind, type OpenHow } from './filetypes';
-import { baseName, formatDate, formatSize, h, parentOf, samePath } from './dom';
-import { typeLabel } from './icons';
+import { baseName, h, parentOf, samePath } from './dom';
 import { addRecent } from './recent';
 import { clipboard, cwd, entries, history, osClip, selection, settings, updateSettings, type ViewMode } from './store';
 
@@ -30,6 +29,11 @@ let loadSeq = 0;
 /** Show `path` in the list. Returns false if it could not be opened. */
 export const navigate = async (path: string, push = true): Promise<boolean> => {
   const seq = ++loadSeq;
+  // A slow folder (network, huge) never freezes anything: say so after 400 ms; a newer click wins.
+  let note: HTMLElement | null = null;
+  const slow = setTimeout(() => {
+    if (seq === loadSeq) note = sticky(`Opening ${baseName(path) || path}…`);
+  }, 400);
   try {
     const list = await api.listDir(path, settings.get().showHidden);
     if (seq !== loadSeq) return false; // a newer navigation won
@@ -45,8 +49,11 @@ export const navigate = async (path: string, push = true): Promise<boolean> => {
     api.watchDir(path).catch(() => {});
     return true;
   } catch (e) {
-    toast(errText(e), 'error');
+    if (seq === loadSeq) toast(errText(e), 'error');
     return false;
+  } finally {
+    clearTimeout(slow);
+    (note as HTMLElement | null)?.remove();
   }
 };
 
@@ -54,7 +61,9 @@ export const refresh = async (): Promise<void> => {
   const dir = cwd.get();
   if (!dir) return;
   try {
+    const seq = loadSeq;
     const list = await api.listDir(dir, settings.get().showHidden);
+    if (seq !== loadSeq || !samePath(dir, cwd.get())) return; // the user moved on
     const keep = new Set(list.map((e) => e.path));
     selection.set(new Set([...selection.get()].filter((p) => keep.has(p))));
     entries.set(list);
@@ -219,19 +228,12 @@ export const paste = async (dest = cwd.get()): Promise<void> => {
 let working = false;
 
 export const moveOrCopy = async (paths: string[], dest: string, isMove: boolean): Promise<void> => {
-  if (working) return toast('Still working on the last copy, move or delete…');
+  // Guards only the asking part (a held key or a second drop); the copy itself is a job.
+  if (working) return;
   working = true;
-  const note = sticky(`${isMove ? 'Moving' : 'Copying'} ${paths.length} item${paths.length === 1 ? '' : 's'} to ${baseName(dest) || dest}…`);
   try {
-    const done = await withGuard((force) => api.transfer(paths, dest, isMove, force));
-    if (done) {
-      if (isMove) lastUndo = { kind: 'move', items: done };
-      toast(`${isMove ? 'Moved' : 'Copied'} ${done.length} item${done.length === 1 ? '' : 's'}${isMove ? ' (Ctrl+Z to undo)' : ''}`, 'ok');
-      await refresh();
-      if (samePath(dest, cwd.get())) selection.set(new Set(done.map((t) => t.to)));
-    }
+    await import('./jobs').then((m) => m.startTransfer(paths, dest, isMove));
   } finally {
-    note.remove();
     working = false;
   }
 };
@@ -291,14 +293,10 @@ export const newTextFile = async (): Promise<void> => {
   }
 };
 
-/** The last rename or move in this window, for Ctrl+Z. */
-let lastUndo: { kind: 'rename' | 'move'; items: Transfer[] } | null = null;
-
 export const renameTo = async (path: string, newName: string): Promise<void> => {
   if (!newName || newName === baseName(path)) return;
   try {
     const e = await api.rename(path, newName);
-    lastUndo = { kind: 'rename', items: [{ from: path, to: e.path }] };
     await refresh();
     selection.set(new Set([e.path]));
   } catch (err) {
@@ -310,50 +308,37 @@ export const renameTo = async (path: string, newName: string): Promise<void> => 
 export const renameMany = async (items: [string, string][]): Promise<boolean> => {
   const done = await withGuard((force) => api.renameBatch(items, force));
   if (!done) return false;
-  lastUndo = { kind: 'rename', items: done };
   await refresh();
   selection.set(new Set(done.map((t) => t.to)));
   toast(`Renamed ${done.length} item${done.length === 1 ? '' : 's'} (Ctrl+Z to undo)`, 'ok');
   return true;
 };
 
-/** Ctrl+Z: undoes the last rename or move (deleted items are in the Recycle Bin instead). */
-export const undoLast = async (): Promise<void> => {
-  const last = lastUndo;
-  if (!last) return toast('Nothing to undo. Ctrl+Z undoes the last rename or move; deleted items are in the Recycle Bin.');
-  if (working) return toast('Still working on the last copy, move or delete…');
-  if (last.kind === 'rename') {
-    const done = await withGuard((force) => api.renameBatch(last.items.map((t) => [t.to, baseName(t.from)]), force));
-    if (!done) return;
-    lastUndo = null;
-    await refresh();
-    selection.set(new Set(done.map((t) => t.to)));
-    return toast(`Undid rename of ${done.length} item${done.length === 1 ? '' : 's'}`, 'ok');
-  }
-  // A move: send each item back where it came from, then restore its name if the move changed it.
-  const byDir = new Map<string, Transfer[]>();
-  for (const t of last.items) {
-    const d = parentOf(t.from) ?? '';
-    byDir.set(d, [...(byDir.get(d) ?? []), t]);
-  }
+/** Select undone or redone items that are in the current folder. */
+const reselect = async (paths: string[]): Promise<void> => {
+  await refresh();
+  const here = paths.filter((p) => samePath(parentOf(p) ?? '', cwd.get()));
+  if (here.length) selection.set(new Set(here));
+};
+
+/** Ctrl+Z / Ctrl+Y: undo or redo the newest change in History (kept across restarts). */
+export const undoRedo = async (redo: boolean): Promise<void> => {
+  if (working) return toast('Still working on the last change…');
   working = true;
-  let n = 0;
   try {
-    for (const [dir, ts] of byDir) {
-      if (!dir) continue;
-      const back = await withGuard((force) => api.transfer(ts.map((t) => t.to), dir, true, force));
-      if (!back) break;
-      n += back.length;
-      const fix = back.flatMap((b, i): [string, string][] => (ts[i] && baseName(b.to) !== baseName(ts[i].from) ? [[b.to, baseName(ts[i].from)]] : []));
-      if (fix.length) await api.renameBatch(fix, false).catch(() => {});
-    }
+    const r = redo ? await api.redo() : await api.undo();
+    void import('./transfer').then((m) => m.reportUndo(redo ? 'Redid' : 'Undid', r));
+    await reselect(r.paths);
+  } catch (e) {
+    toast(errText(e), 'info');
   } finally {
     working = false;
   }
-  lastUndo = null;
-  await refresh();
-  toast(`Moved ${n} item${n === 1 ? '' : 's'} back`, 'ok');
 };
+export const undoLast = (): Promise<void> => undoRedo(false);
+
+export const showHistory = (sorting: () => void): void =>
+  void import('./transfer').then((m) => m.showHistory(reselect, sorting));
 
 const writeClipboard = async (text: string, label: string): Promise<void> => {
   try {
@@ -386,42 +371,8 @@ export const openWith = async (path: string): Promise<void> => {
   }
 };
 
-const sizeText = (bytes: number): string => `${formatSize(bytes)} (${bytes.toLocaleString()} bytes)`;
-
-export const properties = async (path: string): Promise<void> => {
-  try {
-    const e = await api.stat(path);
-    const table = infoTable([
-      ['Name', e.name],
-      ['Type', typeLabel(e.is_dir, e.ext)],
-      ['Location', parentOf(e.path) ?? e.path],
-      ['Size', e.is_dir ? 'Counting…' : sizeText(e.size)],
-      ...(e.is_dir ? ([['Contains', '']] as [string, string][]) : []),
-      ['Modified', formatDate(e.modified)],
-      ['Hidden', e.hidden ? 'Yes' : 'No'],
-    ]);
-    // Folder size on demand: counted in Rust while the dialog is open, stopped on close.
-    let id = 0;
-    if (e.is_dir) {
-      id = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
-      const [sizeCell, inCell] = [3, 4].map((i) => (table as HTMLTableElement).rows[i].cells[1]);
-      const show = (s: DirSize, done: boolean): void => {
-        sizeCell.textContent = `${sizeText(s.bytes)}${done ? '' : ' …'}`;
-        inCell.textContent = `${s.files.toLocaleString()} files, ${s.dirs.toLocaleString()} folders${s.skipped ? ` (${s.skipped.toLocaleString()} could not be read)` : ''}`;
-      };
-      api.dirSize(id, e.path, (s) => show(s, false)).then(
-        (s) => show(s, true),
-        (er) => {
-          if (errText(er) !== 'Cancelled') sizeCell.textContent = errText(er);
-        },
-      );
-    }
-    await modal({ title: `${e.name} · Properties`, body: table, buttons: [{ label: 'Close', value: 'close', primary: true }] });
-    if (id) void api.dirSizeCancel(id).catch(() => {});
-  } catch (err) {
-    toast(errText(err), 'error');
-  }
-};
+/** Properties dialog (its own chunk: folder size, checksums). */
+export const properties = (path: string): Promise<void> => import('./props').then((m) => m.properties(path));
 
 export const selectAll = (): void => selection.set(new Set(entries.get().map((e) => e.path)));
 

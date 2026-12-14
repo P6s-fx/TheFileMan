@@ -51,7 +51,7 @@ const colorPicker = (key: 'accent' | 'selection', presets: string[]): HTMLElemen
   return wrap;
 };
 
-const toggle = (key: 'showHidden' | 'showExtensions' | 'recentFiles', after?: () => void): HTMLElement => {
+const toggle = (key: 'showHidden' | 'showExtensions' | 'recentFiles' | 'queueCopies', after?: () => void): HTMLElement => {
   const input = h('input', { type: 'checkbox', class: 'switch', role: 'switch' });
   input.checked = settings.get()[key];
   on(input, 'change', () => {
@@ -235,6 +235,16 @@ export const openSettings = (section?: string): void => {
         row('Show file extensions', '', toggle('showExtensions')),
         row('Ctrl+Space', 'Peek shows the focused file in a quick preview, like PowerToys Peek (Space does the same). Ctrl+Click still adds or removes items.', segmented('ctrlSpace', [['peek', 'Peek'], ['select', 'Add / remove item']])),
         row('Remember recent files', 'Files you open from P6, for Ctrl+P. Kept only on this computer.', h('div', { class: 'set-inline' }, toggle('recentFiles', () => settings.get().recentFiles || clearRecent()), clearRecentBtn())),
+      ),
+    ],
+    [
+      'Copy and move',
+      h(
+        'div',
+        {},
+        row('When names clash', 'What to do when a copied or moved item has the same name as one already there.', segmented('clashDefault', [['ask', 'Ask'], ['both', 'Keep both'], ['skip', 'Skip']])),
+        row('Check copies', 'Quick compares size and date; Full reads both files byte for byte (slower).', segmented('verify', [['off', 'Off'], ['quick', 'Quick'], ['full', 'Full']])),
+        row('One copy at a time', 'Copies started while another runs wait their turn. Off: they run side by side.', toggle('queueCopies')),
       ),
     ],
     [

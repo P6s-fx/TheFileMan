@@ -229,6 +229,8 @@ button {
 }
 .center {
   position: relative;
+  /* The file list adapts its columns to this pane's width (see .list-head below). */
+  container-type: inline-size;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -620,6 +622,27 @@ button {
 }
 
 /* ── File list ────────────────────────────────────────────────────────── */
+/* Narrow pane: drop Type, then Modified, so Name and Size always fit (as Explorer does). */
+@container (max-width: 620px) {
+  .center .list-head,
+  .v-details .row {
+    grid-template-columns: minmax(120px, 1fr) 150px 76px;
+  }
+  .center .list-head .c-type,
+  .v-details .row .c-type {
+    display: none;
+  }
+}
+@container (max-width: 430px) {
+  .center .list-head,
+  .v-details .row {
+    grid-template-columns: minmax(100px, 1fr) 76px;
+  }
+  .center .list-head .c-date,
+  .v-details .row .c-date {
+    display: none;
+  }
+}
 .list-head,
 .row {
   display: grid;
@@ -628,6 +651,7 @@ button {
 }
 .list-head {
   height: 26px;
+  overflow: hidden;
   border-bottom: 1px solid var(--border);
   color: var(--fg-dim);
   font-size: calc(var(--fs) - 1px);
@@ -652,6 +676,7 @@ button {
 .list-body {
   flex: 1;
   overflow: auto;
+  overflow-x: hidden;
   position: relative;
   min-height: 0;
 }
@@ -2423,4 +2448,77 @@ kbd {
 }
 .btn:disabled {
   opacity: 0.45;
+}
+
+/* Transfers: clash dialog, paused job, History */
+.xf-clash {
+  min-width: 420px;
+}
+.xf-sides {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: 10px 0;
+}
+.xf-side {
+  border: 1px solid var(--border);
+  padding: 8px 10px;
+}
+.xf-label {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.xf-note {
+  color: var(--accent);
+  margin-top: 4px;
+}
+.xf-all {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.job.paused .job-fill {
+  background: var(--fg-dim);
+}
+.xf-row {
+  display: grid;
+  grid-template-columns: 64px 1fr auto auto;
+  gap: 10px;
+  align-items: center;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+.xf-kind {
+  color: var(--fg-dim);
+  font-size: 11px;
+}
+.xf-what {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.xf-row.undone .xf-what {
+  text-decoration: line-through;
+  color: var(--fg-dim);
+}
+
+/* Properties: checksums */
+.hs {
+  margin-top: 14px;
+  display: grid;
+  gap: 8px;
+}
+.hs-value {
+  font-family: var(--mono);
+  font-size: 12px;
+  word-break: break-all;
+  user-select: text;
+  min-height: 1em;
+}
+.hs-ok {
+  color: var(--ok);
+}
+.hs-bad {
+  color: var(--danger);
 }

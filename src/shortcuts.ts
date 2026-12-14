@@ -35,7 +35,7 @@ const GROUPS: [string, [string, string][]][] = [
       ['Ctrl+C / Ctrl+X / Ctrl+V', 'Copy / cut / paste'],
       ['Ctrl+Shift+C', 'Copy path'],
       ['F2', 'Rename (several selected: batch rename with a preview)'],
-      ['Ctrl+Z', 'Undo the last rename'],
+      ['Ctrl+Z / Ctrl+Y', 'Undo / redo the last rename, move, copy, delete or new item (History in the palette)'],
       ['Ctrl+Shift+N', 'New folder'],
       ['Delete / Shift+Delete', 'Recycle Bin / delete permanently'],
       ['F5', 'Refresh'],

@@ -3469,7 +3469,7 @@ dependencies = [
 
 [[package]]
 name = "p6"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3477,12 +3477,14 @@ dependencies = [
  "bzip2",
  "calamine",
  "chrono",
+ "crc32fast",
  "dirs",
  "flate2",
  "getrandom 0.3.4",
  "gtk",
  "keyring",
  "lzma-rust2 0.26.0",
+ "md-5",
  "notify",
  "once_cell",
  "parking_lot 0.13.0",
@@ -3494,6 +3496,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sevenz-rust2",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
  "tantivy",
  "tar",
  "tauri",

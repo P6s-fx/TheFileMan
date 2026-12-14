@@ -34,6 +34,15 @@ pub fn to_string(p: &Path) -> String {
 }
 
 pub fn friendly(err: io::Error, path: &Path) -> String {
+    if crate::lockers::is_in_use(&err) {
+        let who = crate::lockers::who(path);
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string());
+        return if who.is_empty() {
+            format!("{name} is open in another program. Close it there and try again.")
+        } else {
+            format!("{name} is in use by {}. Close it there and try again.", who.join(", "))
+        };
+    }
     match err.kind() {
         io::ErrorKind::PermissionDenied => format!("Permission denied: {}", path.display()),
         io::ErrorKind::NotFound => format!("Not found: {}", path.display()),
@@ -157,9 +166,12 @@ pub fn places() -> Vec<Place> {
 
     #[cfg(windows)]
     {
-        for letter in b'A'..=b'Z' {
-            let root = format!("{}:\\", letter as char);
-            if Path::new(&root).exists() {
+        // The drive list from Windows, without touching any drive: a dead
+        // network drive would otherwise freeze start-up.
+        let mask = unsafe { windows::Win32::Storage::FileSystem::GetLogicalDrives() };
+        for (i, letter) in (b'A'..=b'Z').enumerate() {
+            if mask & (1 << i) != 0 {
+                let root = format!("{}:\\", letter as char);
                 out.push(Place { name: format!("{}:", letter as char), path: root, kind: "drive".into() });
             }
         }

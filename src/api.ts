@@ -189,6 +189,23 @@ export interface OrgBatch {
   failed: [string, string][];
 }
 
+export type Choice = 'replace' | 'skip' | 'both';
+export interface Side { size: number; modified: number; is_dir: boolean }
+export interface Clash { src: string; dest: string; name: string; from: Side; to: Side }
+export interface XferData { select: string[]; dest: string; skipped: string[]; failed: [string, string][]; lostOld: number }
+export interface Pending { id: string; at: number; is_move: boolean; dest: string; items: number; left: number }
+export interface UndoReport { label: string; done: number; skipped: string[]; paths: string[] }
+export interface HistoryRow {
+  id: string;
+  at: number;
+  kind: 'rename' | 'move' | 'copy' | 'recycle' | 'create';
+  label: string;
+  items: [string, string][];
+  undone: boolean;
+  can_undo: boolean;
+  can_redo: boolean;
+}
+
 export const api = {
   places: () => invoke<Place[]>('places'),
   listDir: (path: string, showHidden: boolean) => invoke<Entry[]>('list_dir', { path, showHidden }),
@@ -207,10 +224,24 @@ export const api = {
     return invoke<DirSize>('dir_size', { id, path, onProgress: ch });
   },
   dirSizeCancel: (id: number) => invoke<void>('dir_size_cancel', { id }),
+  /** A file checksum (md5, sha1, sha256, crc32); cancel with dirSizeCancel(id). */
+  fileHash: (id: number, path: string, algo: string, onProgress: (p: [number, number]) => void) => {
+    const ch = new Channel<[number, number]>();
+    ch.onmessage = onProgress;
+    return invoke<string>('file_hash', { id, path, algo, onProgress: ch });
+  },
   delete: (paths: string[], permanent: boolean, force = false) =>
     invoke<void>('delete', { paths, permanent, force }),
-  transfer: (paths: string[], dest: string, isMove: boolean, force = false) =>
-    invoke<Transfer[]>('transfer', { paths, dest, isMove, force }),
+  xferClashes: (paths: string[], dest: string, isMove: boolean) => invoke<Clash[]>('xfer_clashes', { paths, dest, isMove }),
+  xferStart: (paths: string[], dest: string, isMove: boolean, choices: Record<string, Choice>, verify: string, queue: boolean, force = false) =>
+    invoke<number>('xfer_start', { paths, dest, isMove, choices, verify, queue, force }),
+  xferInterrupted: () => invoke<Pending[]>('xfer_interrupted'),
+  xferResume: (id: string, force = false) => invoke<number>('xfer_resume', { id, force }),
+  xferDiscard: (id: string) => invoke<void>('xfer_discard', { id }),
+  jobPause: (id: number, paused: boolean) => invoke<void>('job_pause', { id, paused }),
+  undo: (id: string | null = null) => invoke<UndoReport>('undo_last', { id }),
+  redo: (id: string | null = null) => invoke<UndoReport>('redo_last', { id }),
+  history: (limit = 200) => invoke<HistoryRow[]>('history', { limit }),
   openPath: (path: string) => invoke<void>('open_path', { path }),
   openWith: (path: string) => invoke<void>('open_with', { path }),
   revealPath: (path: string) => invoke<void>('reveal_path', { path }),

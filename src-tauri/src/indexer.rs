@@ -62,6 +62,10 @@ const DEBOUNCE: Duration = Duration::from_secs(1);
 const FRESH_FOR_MS: i64 = 12 * 3600 * 1000;
 
 pub fn data_dir() -> PathBuf {
+    // Unit tests never touch the user's real journals, History or index.
+    if cfg!(test) {
+        return std::env::temp_dir().join("p6-unit-test-data");
+    }
     // P6_DATA_DIR (absolute) keeps a development or test run away from the real index.
     if let Some(d) = std::env::var_os("P6_DATA_DIR").map(PathBuf::from).filter(|d| d.is_absolute()) {
         return d;

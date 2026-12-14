@@ -60,6 +60,12 @@ const btn = (label: string, run: () => void, cls = 'btn'): HTMLButtonElement => 
  * The progress card is built once per run and then only its text and bar change:
  * progress arrives every 250 ms, and rebuilding it would steal focus from Pause/Cancel.
  */
+/**
+ * A path in a box that is right-to-left only so the ellipsis cuts the start of a long path.
+ * The <bdi dir="ltr"> keeps the path itself in order: without it "P:\" shows as "\:P".
+ */
+const ltrPath = (path: string): HTMLElement => h('bdi', { dir: 'ltr', text: path });
+
 const progressCard = (): { el: HTMLElement; update: (p: IndexProgress) => void } => {
   let paused = false;
   const name = h('strong');
@@ -75,7 +81,7 @@ const progressCard = (): { el: HTMLElement; update: (p: IndexProgress) => void }
     state.textContent = p.paused ? 'Paused' : p.phase === 'names' ? `Reading names · ${n(p.done)} found` : `Reading contents · ${n(p.done)} / ${n(p.total)}${p.rate ? ` · ${p.rate.toFixed(0)}/s` : ''}`;
     bar.classList.toggle('busy', p.phase === 'names');
     fill.style.width = `${p.phase === 'content' && p.total ? Math.min(100, (p.done / p.total) * 100) : 0}%`;
-    current.textContent = p.current;
+    current.replaceChildren(ltrPath(p.current));
     current.title = p.current;
     pause.textContent = p.paused ? 'Resume' : 'Pause';
   };
@@ -98,7 +104,7 @@ const rootCard = (r: RootStatus): HTMLElement => {
     'div',
     { class: 'ix-root' },
     h('div', { class: 'ix-row' }, link, h('span', { class: `ix-chip s-${r.state}`, text: STATE[r.state] })),
-    h('div', { class: 'ix-path', text: r.path }),
+    h('div', { class: 'ix-path', title: r.path }, ltrPath(r.path)),
     h(
       'div',
       { class: 'ix-dim' },

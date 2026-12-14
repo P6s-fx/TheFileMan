@@ -45,6 +45,12 @@ export interface Settings {
   recentFiles: boolean;
   /** Ctrl+Space: quick-look Peek (as in PowerToys) or add/remove the focused item. */
   ctrlSpace: 'peek' | 'select';
+  /** When a copied or moved name already exists. */
+  clashDefault: 'ask' | 'both' | 'skip';
+  /** Check copies afterwards: off, size + date, or byte-for-byte. */
+  verify: 'off' | 'quick' | 'full';
+  /** Run copies one after another instead of side by side. */
+  queueCopies: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -73,6 +79,9 @@ export const DEFAULT_SETTINGS: Settings = {
   pins: [],
   recentFiles: true,
   ctrlSpace: 'peek',
+  clashDefault: 'ask',
+  verify: 'off',
+  queueCopies: true,
 };
 
 const SETTINGS_KEY = 'p6.settings.v1';

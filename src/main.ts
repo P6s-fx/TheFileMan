@@ -28,12 +28,14 @@ import {
   terminalHere,
   ui,
   undoLast,
+  undoRedo,
+  showHistory,
 } from './actions';
 import { toast } from './dialogs';
 import { clear, formatSize, h, on, sep } from './dom';
 import { icon } from './icons';
 import { buildList, isDraggingOut, listFolderAt, onListContext, viewEntries } from './list';
-import { buildJobs, compressPaths, extractArchive, extractTo, isArchive } from './jobs';
+import { buildJobs, compressPaths, extractArchive, extractTo, isArchive, resumeTransfer } from './jobs';
 import { closeMenu, openMenu, type MenuItem } from './menu';
 import { buildRightPanel } from './rightpanel';
 import { indexMenuItem, indexProgress, indexStatus } from './indexpanel';
@@ -58,6 +60,7 @@ const openViewer = (e: Entry, list: Entry[]): void =>
 let rp: ReturnType<typeof buildRightPanel>;
 const openSettings = (section?: string): void => void import('./settings').then((m) => m.openSettings(section));
 const organiser = () => import('./organise');
+const sortingHistory = (): void => void organiser().then((m) => m.moveHistory());
 const showShortcuts = (): Promise<void> => import('./shortcuts').then((m) => m.showShortcuts());
 const batchRename = (): void => {
   const sel = selection.get();
@@ -262,7 +265,8 @@ const listMenu = (e: MouseEvent, entry: { path: string; is_dir: boolean } | null
         ...pinItems(dir),
         indexMenuItem(dir),
         { label: 'Sort this folder into library…', run: () => void organiser().then((m) => m.sortFolder(dir)) },
-        { label: 'Move history (undo sorting)…', run: () => void organiser().then((m) => m.moveHistory()) },
+        { label: 'History (undo / redo)…', run: () => showHistory(sortingHistory) },
+        { label: 'Move history (undo sorting)…', run: sortingHistory },
         { label: `Launch AI CLI here (${settings.get().aiCli})`, run: () => void openTerminal(dir, undefined, settings.get().aiCli) },
         { label: 'Refresh', keys: 'F5', run: () => void refresh() },
         'sep',
@@ -373,7 +377,9 @@ const commandList = (): Cmd[] => {
     { label: 'Paste', keys: 'Ctrl+V', run: () => void paste() },
     { label: 'Select all', keys: 'Ctrl+A', run: selectAll },
     { label: sel.length > 1 ? `Rename ${sel.length} items…` : 'Rename', keys: 'F2', run: () => (sel.length > 1 ? batchRename() : one && ui.startRename(one.path)) },
-    { label: 'Undo last rename or move', keys: 'Ctrl+Z', run: () => void undoLast() },
+    { label: 'Undo last change', keys: 'Ctrl+Z', run: () => void undoLast() },
+    { label: 'Redo', keys: 'Ctrl+Y', run: () => void undoRedo(true) },
+    { label: 'History (undo / redo changes)…', run: () => showHistory(sortingHistory) },
     { label: 'Delete (Recycle Bin)', keys: 'Delete', run: () => void deleteSel(false) },
     { label: 'Delete permanently', keys: 'Shift+Delete', run: () => void deleteSel(true) },
     { label: 'Copy path', keys: 'Ctrl+Shift+C', run: () => void copyPaths() },
@@ -478,11 +484,12 @@ const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
       togglePin(sel.length === 1 && sel[0].is_dir ? sel[0].path : cwd.get());
     } else if (ctrl && k.toLowerCase() === 'c') copySel(false);
     // Held keys repeat: never repeat an action that changes files.
-    else if (e.repeat && ((ctrl && 'xvz'.includes(k.toLowerCase())) || k === 'Delete')) handled = true;
+    else if (e.repeat && ((ctrl && 'xvzy'.includes(k.toLowerCase())) || k === 'Delete')) handled = true;
     else if (ctrl && k.toLowerCase() === 'x') copySel(true);
     else if (ctrl && k.toLowerCase() === 'v') void paste();
     else if (ctrl && k.toLowerCase() === 'a') selectAll();
     else if (ctrl && !e.shiftKey && k.toLowerCase() === 'z') void undoLast();
+    else if (ctrl && ((!e.shiftKey && k.toLowerCase() === 'y') || (e.shiftKey && k.toLowerCase() === 'z'))) void undoRedo(true);
     else if (k === 'Delete') void deleteSel(e.shiftKey);
     else handled = false;
     if (handled) e.preventDefault();
@@ -634,6 +641,11 @@ const start = async (): Promise<void> => {
   void getCurrentWindow().listen<string>('open-path', (e) => newTab(e.payload));
   paintNav();
   ui.focusList();
+  // Copies or moves a crash stopped: offer to finish them (first window only).
+  if (getCurrentWindow().label === 'main')
+    void api.xferInterrupted().then((l) => {
+      if (l.length) void import('./transfer').then((m) => m.offerResume((id) => void resumeTransfer(id)));
+    }, () => {});
 };
 
 void start();
