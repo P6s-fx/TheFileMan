@@ -2528,6 +2528,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-encoder"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f"
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3482,6 +3488,7 @@ dependencies = [
  "flate2",
  "getrandom 0.3.4",
  "gtk",
+ "jpeg-encoder",
  "keyring",
  "lzma-rust2 0.26.0",
  "md-5",
@@ -3489,6 +3496,8 @@ dependencies = [
  "once_cell",
  "parking_lot 0.13.0",
  "pdf-extract",
+ "percent-encoding",
+ "png",
  "portable-pty",
  "quick-xml",
  "rayon",

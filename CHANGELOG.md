@@ -4,6 +4,17 @@ Notable changes to P6 File Manager. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+Phase 12 (views), in progress.
+
+### Added
+- Thumbnails in Tiles and Large icons, and a new **Photos** view (Ctrl+Shift+3) with big previews. On Windows they come from the system (photos, videos, PDF, Office, camera files); on Linux from the desktop's thumbnail cache or made from the picture. They are cached on this computer, and the ones on screen load first. Settings → Files → Show thumbnails turns them off.
+- **Filter this folder**: / or Ctrl+Shift+F opens a box that keeps only names containing what you type (Esc clears). Settings → Files → Typing in the list can make plain typing filter instead of jumping to a name.
+- Tabs: **Ctrl+Shift+T** reopens the last closed tab with its history. Right-click a tab to pin it, duplicate it, or close the others or those to the right. Pinned tabs show only their icon, stay first, and come back next time.
+- **Sessions**: save the open tabs under a name and open them again later (palette: "Save tabs as session…", "Open saved session…").
+
+### Changed
+- Start-up code is 16 KB smaller: P6 calls the few window functions it needs directly instead of loading Tauri's whole window library.
+
 ## [0.11.0] - 2026-12-14
 
 ### Added

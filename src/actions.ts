@@ -17,6 +17,8 @@ export const ui = {
   openInNewTab: (_dir: string): void => {},
   setView: (_v: ViewMode): void => {},
   preview: (_path: string): void => {},
+  /** Open the list's filter box. */
+  filter: (): void => {},
   selectInList: (_path: string): void => {},
   /** Batch rename the selection (main.ts, loads rename.ts on demand). */
   batchRename: (): void => {},

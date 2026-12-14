@@ -30,6 +30,7 @@ const P: Record<string, string> = {
   'copy-path': '<path d="M2 13 6 3M7 13l4-10"/><path d="M11.5 13h3"/>',
   'v-tiles': '<rect x="1.5" y="2" width="4" height="4" rx=".5"/><path d="M7.5 3h7M7.5 5h4"/><rect x="1.5" y="10" width="4" height="4" rx=".5"/><path d="M7.5 11h7M7.5 13h4"/>',
   'v-icons': '<rect x="1.5" y="1.5" width="5.5" height="5.5" rx=".8"/><rect x="9" y="1.5" width="5.5" height="5.5" rx=".8"/><rect x="1.5" y="9" width="5.5" height="5.5" rx=".8"/><rect x="9" y="9" width="5.5" height="5.5" rx=".8"/>',
+  'v-photos': '<rect x="1.5" y="2.5" width="13" height="11" rx="1"/><circle cx="5.5" cy="6" r="1.2"/><path d="M2 12l4-4 3 3 2-2 3.5 3.5"/>',
   plus: '<path d="M8 3v10M3 8h10"/>',
   'win-min': '<path d="M3.5 8h9"/>',
   'win-max': '<rect x="3.5" y="3.5" width="9" height="9" rx="1"/>',

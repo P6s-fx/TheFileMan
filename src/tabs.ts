@@ -1,11 +1,12 @@
 // Folder tabs (like Windows 11 File Explorer). Each tab remembers its folder,
 // back/forward history, selection and scroll position. The list, tree and
 // breadcrumb always show the active tab; switching swaps that state in and out.
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { win } from './win';
 import { navigate, ui } from './actions';
 import { api } from './api';
 import { baseName, h, on, samePath } from './dom';
 import { icon } from './icons';
+import { openMenu } from './menu';
 import { cwd, history, selection } from './store';
 
 interface Tab {
@@ -16,7 +17,13 @@ interface Tab {
   scroll: number;
   el: HTMLElement;
   label: HTMLElement;
+  /** Pinned tabs sit first, show only their icon, and come back next time. */
+  pinned: boolean;
 }
+
+/** A closed tab, for Ctrl+Shift+T. */
+interface Closed { cwd: string; back: string[]; forward: string[]; at: number; pinned: boolean }
+const closed: Closed[] = [];
 
 const STORE_KEY = 'p6.tabs.v1';
 const MAX_TABS = 50;
@@ -28,11 +35,11 @@ let addBtn: HTMLElement;
 let fallbackDir = '';
 
 // Only the main window restores its tabs next time; extra windows are temporary (B8).
-const isMain = getCurrentWindow().label === 'main';
+const isMain = win.label === 'main';
 
 const persist = (): void => {
   if (!isMain) return;
-  const data = { tabs: tabs.map((t) => t.cwd).filter(Boolean), active: active ? tabs.indexOf(active) : 0 };
+  const data = { tabs: tabs.map((t) => t.cwd), pinned: tabs.map((t) => t.pinned), active: active ? tabs.indexOf(active) : 0 };
   localStorage.setItem(STORE_KEY, JSON.stringify(data));
 };
 
@@ -42,6 +49,7 @@ const paintTab = (t: Tab): void => {
   t.el.title = t.cwd;
   t.el.dataset.path = t.cwd; // lets files be dropped onto a tab
   t.el.classList.toggle('active', t === active);
+  t.el.classList.toggle('pinned', t.pinned);
   t.el.setAttribute('aria-selected', String(t === active));
 };
 
@@ -78,11 +86,16 @@ export const activateTab = async (t: Tab): Promise<void> => {
   ui.focusList();
 };
 
-const makeTab = (dir: string): Tab => {
+const makeTab = (dir: string, pinned = false): Tab => {
   const label = h('span', { class: 'tab-label' });
   const close = h('button', { class: 'tab-x', title: 'Close tab (Ctrl+W)', 'aria-label': 'Close tab' }, icon('close'));
   const el = h('div', { class: 'tab', role: 'tab' }, icon('folder', 'k-folder'), label, close);
-  const t: Tab = { cwd: dir, back: [], forward: [], sel: [], scroll: 0, el, label };
+  const t: Tab = { cwd: dir, back: [], forward: [], sel: [], scroll: 0, el, label, pinned };
+  on(el, 'contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    tabMenu(t, e.clientX, e.clientY);
+  });
   on(el, 'pointerdown', (e) => {
     if (e.button === 0 && !(e.target as HTMLElement).closest('.tab-x')) startReorder(t, e);
   });
@@ -111,10 +124,13 @@ export const newTab = (dir: string, focus = true): void => {
 export const closeTab = (t: Tab = active as Tab): void => {
   if (!t) return;
   if (tabs.length <= 1) {
-    if (!isMain) void getCurrentWindow().close(); // last tab of an extra window closes it
+    if (!isMain) void win.close(); // last tab of an extra window closes it
     return;
   }
   const i = tabs.indexOf(t);
+  if (t === active) saveActive();
+  closed.push({ cwd: t.cwd, back: t.back, forward: t.forward, at: i, pinned: t.pinned });
+  if (closed.length > 25) closed.shift();
   tabs.splice(i, 1);
   t.el.remove();
   if (t === active) {
@@ -124,6 +140,76 @@ export const closeTab = (t: Tab = active as Tab): void => {
     paintAll();
     persist();
   }
+};
+
+/** Ctrl+Shift+T: bring back the last closed tab, with its history. */
+export const reopenClosedTab = (): void => {
+  const c = closed.pop();
+  if (!c || tabs.length >= MAX_TABS) return;
+  const t = makeTab(c.cwd, c.pinned);
+  t.back = c.back;
+  t.forward = c.forward;
+  const at = Math.min(c.at, tabs.length);
+  tabs.splice(at, 0, t);
+  strip.insertBefore(t.el, tabs[at + 1]?.el ?? addBtn);
+  paintAll();
+  void activateTab(t);
+};
+
+/** Pin or unpin a tab; pinned tabs move to the front. */
+export const togglePinTab = (t: Tab | null = active): void => {
+  if (!t) return;
+  t.pinned = !t.pinned;
+  // Goes right after the other pinned tabs: the last pinned one, or the first unpinned one.
+  const rest = tabs.filter((x) => x !== t);
+  rest.splice(rest.filter((x) => x.pinned).length, 0, t);
+  tabs = rest;
+  for (const x of tabs) strip.insertBefore(x.el, addBtn);
+  paintAll();
+  persist();
+};
+
+/** Close every tab but `keep` (pinned ones stay too). */
+export const closeOtherTabs = (keep: Tab | null = active, rightOnly = false): void => {
+  if (!keep) return;
+  const from = tabs.indexOf(keep);
+  for (const t of [...tabs]) if (t !== keep && !t.pinned && (!rightOnly || tabs.indexOf(t) > from)) closeTab(t);
+};
+
+const tabMenu = (t: Tab, x: number, y: number): void =>
+  openMenu(x, y, [
+    { label: t.pinned ? 'Unpin tab' : 'Pin tab', run: () => togglePinTab(t) },
+    { label: 'Duplicate tab', run: () => newTab(t.cwd) },
+    'sep',
+    { label: 'Close tab', keys: 'Ctrl+W', run: () => closeTab(t), disabled: tabs.length < 2 },
+    { label: 'Close other tabs', run: () => closeOtherTabs(t), disabled: tabs.length < 2 },
+    { label: 'Close tabs to the right', run: () => closeOtherTabs(t, true), disabled: tabs.indexOf(t) === tabs.length - 1 },
+    { label: 'Reopen closed tab', keys: 'Ctrl+Shift+T', run: reopenClosedTab, disabled: !closed.length },
+  ]);
+
+/** The open tabs, for saving as a session. */
+export const currentTabs = (): { tabs: string[]; active: number } => {
+  saveActive();
+  return { tabs: tabs.map((t) => t.cwd), active: active ? tabs.indexOf(active) : 0 };
+};
+
+/** Replace the unpinned tabs with a saved set. */
+export const openTabSet = async (dirs: string[], at: number): Promise<void> => {
+  const keep = tabs.filter((t) => t.pinned);
+  for (const t of tabs.filter((x) => !x.pinned)) t.el.remove();
+  tabs = [...keep];
+  active = null;
+  for (const d of dirs.slice(0, MAX_TABS - keep.length)) {
+    const t = makeTab(d);
+    tabs.push(t);
+    strip.insertBefore(t.el, addBtn);
+  }
+  if (!tabs.length) {
+    tabs.push(makeTab(fallbackDir));
+    strip.insertBefore(tabs[0].el, addBtn);
+  }
+  paintAll();
+  await activateTab(tabs[Math.min(keep.length + Math.max(0, at), tabs.length - 1)]);
 };
 
 export const cycleTab = (step: number): void => {
@@ -182,7 +268,7 @@ const dropOutside = async (t: Tab, ev: PointerEvent): Promise<void> => {
   try {
     const r = await api.tabDrop(t.cwd, Math.round(ev.screenX * dpr), Math.round(ev.screenY * dpr), tabs.length === 1);
     if (r === 'none') return;
-    if (tabs.length === 1) void getCurrentWindow().close(); // its only tab left
+    if (tabs.length === 1) void win.close(); // its only tab left
     else closeTab(t);
   } catch {
     /* folder gone: leave the tab where it is */
@@ -205,14 +291,14 @@ export const buildTabs = (): HTMLElement => {
   });
   ui.openInNewTab = (dir) => newTab(dir, false);
   // A tab dragged here from another P6 window.
-  void getCurrentWindow().listen<string>('tab-receive', (e) => newTab(e.payload));
+  void win.listen<string>('tab-receive', (e) => newTab(e.payload));
   return strip;
 };
 
 /** Restore last session's tabs, or open one tab at `home`. */
 export const initTabs = async (home: string): Promise<void> => {
   fallbackDir = home;
-  let saved: { tabs: string[]; active: number } | null = null;
+  let saved: { tabs: string[]; active: number; pinned?: boolean[] } | null = null;
   try {
     saved = JSON.parse(localStorage.getItem(STORE_KEY) ?? 'null');
   } catch {
@@ -220,10 +306,12 @@ export const initTabs = async (home: string): Promise<void> => {
   }
   // An extra window starts with the folder it was opened for, not the saved session.
   const start = isMain ? null : await api.windowStart().catch(() => null);
-  const dirs = start ? [start] : (saved?.tabs?.filter((d) => typeof d === 'string' && d).slice(0, MAX_TABS) ?? []);
+  const dirs = start ? [start] : (saved?.tabs?.slice(0, MAX_TABS) ?? []);
+  const pins = start ? [] : (saved?.pinned ?? []);
   if (!dirs.length) dirs.push(home);
-  for (const d of dirs) {
-    const t = makeTab(d);
+  for (const [i, d] of dirs.entries()) {
+    if (typeof d !== 'string' || !d) continue;
+    const t = makeTab(d, pins[i] === true);
     tabs.push(t);
     strip.insertBefore(t.el, addBtn);
   }

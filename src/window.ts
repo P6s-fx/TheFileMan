@@ -1,12 +1,11 @@
 // Own title bar (B6): the tab strip is the title bar. Empty space drags the
 // window (double-click maximises, handled by Tauri's drag region); minimise,
 // maximise and close sit on the right. Alt+F4 and Win+arrows keep working.
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { win } from './win';
 import { h, on } from './dom';
 import { icon } from './icons';
 
 export const buildTitlebar = (tabs: HTMLElement): HTMLElement => {
-  const win = getCurrentWindow();
   const btn = (name: string, label: string, run: () => unknown, cls = ''): HTMLElement => {
     const b = h('button', { class: `win-btn ${cls}`.trim(), title: label, 'aria-label': label, tabindex: '-1' }, icon(name));
     on(b, 'click', () => void run());

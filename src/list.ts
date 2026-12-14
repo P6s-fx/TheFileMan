@@ -65,10 +65,12 @@ const computeLayout = (): Layout => {
   const mode = s.view;
   if (mode === 'details') return { mode, cols: 1, w: 0, h: rowHeight(), pad: 0 };
   const avail = Math.max(1, scroller.clientWidth - PAD * 2);
-  const minW = mode === 'tiles' ? 250 : 96 + s.fontSize;
-  const h = mode === 'tiles' ? Math.max(52, Math.round(s.fontSize * 3.6 + 10)) : Math.round(66 + s.fontSize * 2.7);
+  const minW = mode === 'tiles' ? 250 : mode === 'photos' ? 150 + s.fontSize * 3 : 96 + s.fontSize;
   const cols = Math.max(1, Math.floor(avail / minW));
-  return { mode, cols, w: Math.floor(avail / cols), h, pad: PAD };
+  const w = Math.floor(avail / cols);
+  const h =
+    mode === 'tiles' ? Math.max(52, Math.round(s.fontSize * 3.6 + 10)) : mode === 'photos' ? Math.round(w * 0.75 + s.fontSize * 1.4 + 16) : Math.round(66 + s.fontSize * 2.7);
+  return { mode, cols, w, h, pad: PAD };
 };
 
 const cellPos = (i: number): { x: number; y: number } => ({
@@ -111,10 +113,64 @@ const sortEntries = (list: Entry[]): Entry[] => {
   });
 };
 
+// ── Filter (type to keep only matching names) ───────────────────────────────
+
+let filterText = '';
+let filterBar: HTMLElement;
+let filterInput: HTMLInputElement;
+let filterCount: HTMLElement;
+
+const setFilter = (text: string): void => {
+  filterText = text.toLowerCase();
+  filterBar.hidden = !text && document.activeElement !== filterInput;
+  rebuildView();
+};
+
+/** Open the filter box (optionally with a first character). */
+const openFilter = (first = ''): void => {
+  filterBar.hidden = false;
+  if (first) filterInput.value += first;
+  filterInput.focus();
+  setFilter(filterInput.value);
+};
+
+const closeFilter = (): void => {
+  filterInput.value = '';
+  filterBar.hidden = true;
+  setFilter('');
+  scroller.focus({ preventScroll: true });
+};
+
+const buildFilter = (): HTMLElement => {
+  filterInput = h('input', { class: 'filter-input', type: 'text', placeholder: 'Filter this folder', 'aria-label': 'Filter this folder', spellcheck: 'false' }) as HTMLInputElement;
+  filterCount = h('span', { class: 'filter-count', 'aria-live': 'polite' });
+  const x = h('button', { class: 'job-x', title: 'Clear filter (Esc)', 'aria-label': 'Clear filter', text: '✕' });
+  on(x, 'click', closeFilter);
+  on(filterInput, 'input', () => setFilter(filterInput.value));
+  on(filterInput, 'keydown', (e) => {
+    if (e.key === 'Escape') (e.preventDefault(), e.stopPropagation(), closeFilter());
+    else if (e.key === 'Enter' || e.key === 'ArrowDown') {
+      // To the list, on the first match.
+      e.preventDefault();
+      scroller.focus({ preventScroll: true });
+      if (view.length) setCursor(0, false);
+    }
+  });
+  on(filterInput, 'blur', () => {
+    if (!filterInput.value) filterBar.hidden = true;
+  });
+  filterBar = h('div', { class: 'filter-bar' }, icon('search'), filterInput, filterCount, x);
+  filterBar.hidden = true;
+  return filterBar;
+};
+
 const rebuildView = (): void => {
-  view = sortEntries(entries.get());
+  const all = entries.get();
+  view = sortEntries(filterText ? all.filter((e) => e.name.toLowerCase().includes(filterText)) : all);
+  if (filterCount) filterCount.textContent = filterText ? `${view.length} of ${all.length}` : '';
   indexOf = new Map(view.map((e, i) => [e.path, i]));
   emptyMsg.hidden = view.length > 0;
+  emptyMsg.textContent = filterText ? 'Nothing here matches the filter' : 'This folder is empty';
   relayout();
 };
 
@@ -140,6 +196,28 @@ const makeItem = (): Item => {
   return el;
 };
 
+// ── Thumbnails (made in Rust, thumbs.rs) ─────────────────────────────────────
+
+const THUMB_BASE = navigator.userAgent.includes('Windows') ? 'http://p6thumb.localhost/t?' : 'p6thumb://localhost/t?';
+/** Types worth asking for: pictures everywhere; on Windows also what the shell can preview. */
+const THUMB_RE = navigator.userAgent.includes('Windows')
+  ? /^(jpe?g|png|gif|bmp|webp|heic|heif|avif|tiff?|ico|jfif|cr2|cr3|nef|arw|dng|orf|rw2|raf|psd|mp4|mov|mkv|avi|wmv|webm|m4v|mts|m2ts|3gp|mpe?g|pdf|docx|xlsx|pptx)$/i
+  : /^(jpe?g|png|gif|bmp|webp|jfif)$/i;
+/** Thumbnail box in CSS pixels per view. */
+const THUMB_CSS: Record<ViewMode, number> = { details: 0, tiles: 40, icons: 64, photos: 0 };
+const BUCKETS = [64, 96, 128, 192, 256, 384, 512];
+
+const thumbImg = (ico: HTMLElement, e: Entry): HTMLImageElement => {
+  const css = L.mode === 'photos' ? Math.max(L.w, L.h) : THUMB_CSS[L.mode];
+  const want = css * (window.devicePixelRatio || 1);
+  const px = BUCKETS.find((b) => b >= want) ?? 512;
+  const img = h('img', { class: 'thumb', alt: '', draggable: 'false', decoding: 'async' }) as HTMLImageElement;
+  img.onload = () => ico.classList.add('thumbed');
+  img.onerror = () => img.remove();
+  img.src = `${THUMB_BASE}s=${px}&m=${e.modified}&p=${encodeURIComponent(e.path)}`;
+  return img;
+};
+
 const displayName = (e: Entry): string =>
   settings.get().showExtensions || e.is_dir || !e.ext ? e.name : e.name.slice(0, -(e.ext.length + 1));
 
@@ -156,12 +234,15 @@ const fillItem = (el: Item, e: Entry, i: number, sel: Set<string>, cutSet: Set<s
   el.classList.toggle('hidden-file', e.hidden);
   el.setAttribute('aria-selected', String(isSel));
   const kind = e.is_dir ? 'k-folder' : fileKind(e.ext);
-  const key = `${kind}:${L.mode === 'details' || e.is_dir ? '' : e.ext}`;
+  const thumb = L.mode !== 'details' && !e.is_dir && settings.get().thumbnails && THUMB_RE.test(e.ext);
+  const key = thumb ? `t:${e.path}:${e.modified}` : `${kind}:${L.mode === 'details' || e.is_dir ? '' : e.ext}`;
   if (el.ico.dataset.key !== key) {
     clear(el.ico);
+    el.ico.classList.remove('thumbed');
     el.ico.append(icon(e.is_dir ? 'folder' : 'file', kind));
     // Large views show the extension on the file icon, like a label.
     if (L.mode !== 'details' && !e.is_dir && e.ext) el.ico.append(h('span', { class: `badge ${kind}`, text: e.ext.slice(0, 4).toUpperCase() }));
+    if (thumb) el.ico.append(thumbImg(el.ico, e));
     el.ico.dataset.key = key;
   }
   el.nm.textContent = displayName(e);
@@ -357,7 +438,7 @@ const positionRenameBox = (): void => {
   const s = renameBox.style;
   if (L.mode === 'details') Object.assign(s, { left: '32px', top: `${y}px`, width: 'min(420px, 60%)' });
   else if (L.mode === 'tiles') Object.assign(s, { left: `${x + 58}px`, top: `${y + 6}px`, width: `${L.w - 66}px` });
-  else Object.assign(s, { left: `${x + 4}px`, top: `${y + 60}px`, width: `${L.w - 8}px` });
+  else Object.assign(s, { left: `${x + 4}px`, top: `${y + (L.mode === 'photos' ? L.h - 30 : 60)}px`, width: `${L.w - 8}px` });
 };
 
 const endRename = (commit: boolean): void => {
@@ -435,6 +516,9 @@ const onKey = (e: KeyboardEvent): void => {
   } else if (k === 'Backspace') goUp();
   else if (k === 'F2' && selection.get().size > 1) ui.batchRename();
   else if (k === 'F2' && cursor >= 0) startRename(view[cursor].path);
+  else if (k === '/' && !ctrl && !e.altKey) openFilter();
+  else if (k === 'Escape' && filterText) closeFilter();
+  else if (k.length === 1 && !ctrl && !e.altKey && k !== ' ' && settings.get().typing === 'filter') openFilter(k);
   else if (k.length === 1 && !ctrl && !e.altKey && k !== ' ') {
     clearTimeout(typeAheadTimer);
     typeAhead += k.toLowerCase();
@@ -489,7 +573,19 @@ export const buildList = (host: HTMLElement): void => {
   rowsHost.append(band);
   scroller = h('div', { class: 'list-body', tabindex: '0', role: 'grid', 'aria-label': 'Files', 'aria-multiselectable': 'true' }, spacer, rowsHost, emptyMsg);
   head = header();
-  host.append(head, scroller);
+  host.append(buildFilter(), head, scroller);
+  // A new folder starts unfiltered.
+  let lastDir = cwd.get();
+  cwd.sub(() => {
+    if (samePath(lastDir, cwd.get())) return;
+    lastDir = cwd.get();
+    if (filterText || !filterBar.hidden) {
+      filterInput.value = '';
+      filterText = '';
+      filterBar.hidden = true;
+    }
+  });
+  ui.filter = () => openFilter();
 
   on(scroller, 'scroll', () => requestAnimationFrame(render), { passive: true });
   let lastWidth = 0;
@@ -574,7 +670,7 @@ export const buildList = (host: HTMLElement): void => {
     (e) => {
       if (!e.ctrlKey) return;
       e.preventDefault();
-      const order: ViewMode[] = ['details', 'tiles', 'icons'];
+      const order: ViewMode[] = ['details', 'tiles', 'icons', 'photos'];
       const i = order.indexOf(settings.get().view) + (e.deltaY < 0 ? 1 : -1);
       if (i >= 0 && i < order.length) ui.setView(order[i]);
     },

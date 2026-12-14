@@ -6,7 +6,7 @@ export type DarkShade = 'matte' | 'graphite' | 'charcoal' | 'black';
 export type Corners = 'square' | 'soft' | 'round';
 export type IconStyle = 'line' | 'filled';
 export type Density = 'compact' | 'comfortable';
-export type ViewMode = 'details' | 'tiles' | 'icons';
+export type ViewMode = 'details' | 'tiles' | 'icons' | 'photos';
 export type SortKey = 'name' | 'modified' | 'type' | 'size';
 
 export interface Settings {
@@ -51,6 +51,10 @@ export interface Settings {
   verify: 'off' | 'quick' | 'full';
   /** Run copies one after another instead of side by side. */
   queueCopies: boolean;
+  /** Pictures, videos and documents show a preview in the large views. */
+  thumbnails: boolean;
+  /** Typing a letter in the list: jump to the first matching name, or filter. */
+  typing: 'jump' | 'filter';
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -82,6 +86,8 @@ export const DEFAULT_SETTINGS: Settings = {
   clashDefault: 'ask',
   verify: 'off',
   queueCopies: true,
+  thumbnails: true,
+  typing: 'jump',
 };
 
 const SETTINGS_KEY = 'p6.settings.v1';

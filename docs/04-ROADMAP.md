@@ -393,6 +393,11 @@ Why: copying and moving are one blocking call today. There is no progress, no pa
 
 **Exit criteria:** a 10,000-photo folder scrolls at 60 fps while thumbnails load; dual pane fully keyboard-usable; view settings survive a restart.
 
+**Status (in progress, 2026-12-14):**
+- Done: thumbnails (`thumbs.rs`, `p6thumb` protocol, disk cache trimmed to 400 MB, 4 workers newest-first) and the Photos view; type-to-filter; reopen closed tab, pinned tabs, sessions (lazy `sessions.ts`).
+- Bundle: `win.ts` replaces `@tauri-apps/api/window` and `webview`, so the main bundle went from 99.5 KB to 83 KB before these features, and is 87.7 KB with them.
+- Next: dual pane, compare and Shelf (this needs `list.ts` to become a per-pane instance); metadata columns, multi-sort, grouping and per-folder view memory; folder sizes in the list.
+
 ## Phase 13: Search nobody else has (target v0.13.0)
 **Deliverables**
 - Windows **USN journal catch-up** at start (no admin): only folders changed while P6 was closed are re-read. Lighter name index (interned names).

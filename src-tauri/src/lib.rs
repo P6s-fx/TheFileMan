@@ -19,6 +19,7 @@ mod names;
 mod netprobe;
 mod organise;
 mod pty;
+mod thumbs;
 mod undo;
 mod viewer;
 mod watch;
@@ -905,6 +906,9 @@ pub fn run() {
             idx.start(app.handle().clone());
             app.manage(idx);
             Ok(())
+        })
+        .register_asynchronous_uri_scheme_protocol("p6thumb", |_ctx, req, responder| {
+            thumbs::serve(&req, Box::new(move |r| responder.respond(r)));
         })
         .register_asynchronous_uri_scheme_protocol("p6view", |ctx, req, responder| {
             let tokens = ctx.app_handle().state::<Arc<viewer::Tokens>>().inner().clone();

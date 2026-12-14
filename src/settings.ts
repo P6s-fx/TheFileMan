@@ -51,7 +51,7 @@ const colorPicker = (key: 'accent' | 'selection', presets: string[]): HTMLElemen
   return wrap;
 };
 
-const toggle = (key: 'showHidden' | 'showExtensions' | 'recentFiles' | 'queueCopies', after?: () => void): HTMLElement => {
+const toggle = (key: 'showHidden' | 'showExtensions' | 'recentFiles' | 'queueCopies' | 'thumbnails', after?: () => void): HTMLElement => {
   const input = h('input', { type: 'checkbox', class: 'switch', role: 'switch' });
   input.checked = settings.get()[key];
   on(input, 'change', () => {
@@ -233,6 +233,8 @@ export const openSettings = (section?: string): void => {
         {},
         row('Show hidden files', 'Dot-files and files with the Hidden or System attribute.', toggle('showHidden', () => void refresh())),
         row('Show file extensions', '', toggle('showExtensions')),
+        row('Typing in the list', 'Jump selects the first name that starts with what you type. Filter keeps only names that contain it (/ always opens the filter).', segmented('typing', [['jump', 'Jump to name'], ['filter', 'Filter']])),
+        row('Show thumbnails', 'Pictures, videos and documents show a preview in Tiles, Large icons and Photos. Made on this computer and kept in a small cache.', toggle('thumbnails')),
         row('Ctrl+Space', 'Peek shows the focused file in a quick preview, like PowerToys Peek (Space does the same). Ctrl+Click still adds or removes items.', segmented('ctrlSpace', [['peek', 'Peek'], ['select', 'Add / remove item']])),
         row('Remember recent files', 'Files you open from P6, for Ctrl+P. Kept only on this computer.', h('div', { class: 'set-inline' }, toggle('recentFiles', () => settings.get().recentFiles || clearRecent()), clearRecentBtn())),
       ),

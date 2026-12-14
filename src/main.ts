@@ -1,6 +1,5 @@
 // P6 entry point: builds the layout and wires toolbar, menus, shortcuts and events.
 import { listen } from '@tauri-apps/api/event';
-import { getCurrentWebview } from '@tauri-apps/api/webview';
 import './styles.css';
 import { api, errText, type Entry } from './api';
 import {
@@ -40,10 +39,10 @@ import { closeMenu, openMenu, type MenuItem } from './menu';
 import { buildRightPanel } from './rightpanel';
 import { indexMenuItem, indexProgress, indexStatus } from './indexpanel';
 import { clipboard, cwd, entries, history, osClip, selection, settings, sortBy, updateSettings, type SortKey, type ViewMode } from './store';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { onDragDrop, win } from './win';
 import { buildTitlebar } from './window';
 import { editorItems, loadEditors, openInEditor, preferredEditor } from './editors';
-import { buildTabs, closeTab, cycleTab, initTabs, newTab, tabByNumber } from './tabs';
+import { buildTabs, closeOtherTabs, closeTab, cycleTab, initTabs, newTab, reopenClosedTab, tabByNumber, togglePinTab } from './tabs';
 import { buildTerminal, openTerminal, toggleTerminal } from './terminal';
 import { initTheme } from './theme';
 import type { Cmd } from './palette';
@@ -179,6 +178,7 @@ const VIEWS: [ViewMode, string, string, string][] = [
   ['details', 'Details', 'v-details', 'Ctrl+Shift+6'],
   ['tiles', 'Tiles', 'v-tiles', 'Ctrl+Shift+7'],
   ['icons', 'Large icons', 'v-icons', 'Ctrl+Shift+2'],
+  ['photos', 'Photos', 'v-photos', 'Ctrl+Shift+3'],
 ];
 
 const setView = (v: ViewMode): void => updateSettings({ view: v });
@@ -376,6 +376,7 @@ const commandList = (): Cmd[] => {
     { label: 'Copy', keys: 'Ctrl+C', run: () => copySel(false) },
     { label: 'Paste', keys: 'Ctrl+V', run: () => void paste() },
     { label: 'Select all', keys: 'Ctrl+A', run: selectAll },
+    { label: 'Filter this folder', keys: '/ or Ctrl+Shift+F', run: () => ui.filter() },
     { label: sel.length > 1 ? `Rename ${sel.length} items…` : 'Rename', keys: 'F2', run: () => (sel.length > 1 ? batchRename() : one && ui.startRename(one.path)) },
     { label: 'Undo last change', keys: 'Ctrl+Z', run: () => void undoLast() },
     { label: 'Redo', keys: 'Ctrl+Y', run: () => void undoRedo(true) },
@@ -402,6 +403,11 @@ const commandList = (): Cmd[] => {
     ...(ed ? [{ label: `Open folder in ${ed.name}`, keys: 'Ctrl+Shift+E', run: () => openInEditor(ed.id, dir) }] : []),
     { label: 'New tab', keys: 'Ctrl+T', run: () => newTab(dir) },
     { label: 'Close tab', keys: 'Ctrl+W', run: () => closeTab() },
+    { label: 'Reopen closed tab', keys: 'Ctrl+Shift+T', run: reopenClosedTab },
+    { label: 'Pin or unpin this tab', run: () => togglePinTab() },
+    { label: 'Close other tabs', run: () => closeOtherTabs() },
+    { label: 'Save tabs as session…', run: () => void import('./sessions').then((m) => m.saveSession()) },
+    { label: 'Open saved session…', run: () => void import('./sessions').then((m) => m.openSession()) },
     { label: 'New window', keys: 'Ctrl+N', run: () => void api.windowNew(dir).catch((er) => toast(errText(er), 'error')) },
     ...VIEWS.map(([v, label, , keys]) => ({ label: `View: ${label.toLowerCase()}`, keys, run: () => setView(v) })),
     sortCmd('name', 'name'),
@@ -464,14 +470,16 @@ const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
       void properties(sel[0]?.path ?? cwd.get());
     } else if (k === 'F5') void refresh();
     else if (ctrl && !e.shiftKey && k.toLowerCase() === 't') newTab(cwd.get());
+    else if (ctrl && e.shiftKey && k.toLowerCase() === 't') reopenClosedTab();
     else if (ctrl && !e.shiftKey && k.toLowerCase() === 'w') closeTab();
-    else if (ctrl && e.shiftKey && k.toLowerCase() === 'w') void getCurrentWindow().close();
+    else if (ctrl && e.shiftKey && k.toLowerCase() === 'w') void win.close();
     else if (ctrl && !e.shiftKey && k.toLowerCase() === 'n') void api.windowNew(cwd.get()).catch((er) => toast(errText(er), 'error'));
     else if (ctrl && !e.shiftKey && !e.altKey && /^[1-9]$/.test(k)) tabByNumber(Number(k));
-    else if (ctrl && e.shiftKey && (e.code === 'Digit6' || e.code === 'Digit7' || e.code === 'Digit2'))
-      setView(e.code === 'Digit6' ? 'details' : e.code === 'Digit7' ? 'tiles' : 'icons');
+    else if (ctrl && e.shiftKey && ['Digit6', 'Digit7', 'Digit2', 'Digit3'].includes(e.code))
+      setView(({ Digit6: 'details', Digit7: 'tiles', Digit2: 'icons', Digit3: 'photos' } as const)[e.code as 'Digit6']);
     else if ((ctrl && k.toLowerCase() === 'l') || (e.altKey && k.toLowerCase() === 'd')) crumbs.edit?.();
     else if (ctrl && e.shiftKey && k.toLowerCase() === 'n') void newFolder();
+    else if (ctrl && e.shiftKey && k.toLowerCase() === 'f') ui.filter();
     else if (ctrl && e.shiftKey && k.toLowerCase() === 'c') void copyPaths();
     else if (ctrl && e.shiftKey && k.toLowerCase() === 'e') {
       const ed = preferredEditor();
@@ -506,8 +514,7 @@ const osDrop = async (): Promise<void> => {
     const row = el?.closest<HTMLElement>('.row[data-dir="1"], .tree-row[data-dir="1"], .crumb[data-path], .tab[data-path]') ?? null;
     return { target: row?.dataset.path ?? listFolderAt(x / r, y / r) ?? cwd.get(), el: row };
   };
-  await getCurrentWebview().onDragDropEvent((ev) => {
-    const p = ev.payload;
+  await onDragDrop((p) => {
     // Files we are dragging out to another app must not be copied back in here.
     if (isDraggingOut()) {
       if (p.type !== 'over') document.body.classList.remove('os-drag');
@@ -638,11 +645,11 @@ const start = async (): Promise<void> => {
   // `p6 <folder>` at startup, or from a second launch (single instance).
   const start = await api.startupPath().catch(() => null);
   if (start) newTab(start);
-  void getCurrentWindow().listen<string>('open-path', (e) => newTab(e.payload));
+  void win.listen<string>('open-path', (e) => newTab(e.payload));
   paintNav();
   ui.focusList();
   // Copies or moves a crash stopped: offer to finish them (first window only).
-  if (getCurrentWindow().label === 'main')
+  if (win.label === 'main')
     void api.xferInterrupted().then((l) => {
       if (l.length) void import('./transfer').then((m) => m.offerResume((id) => void resumeTransfer(id)));
     }, () => {});

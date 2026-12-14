@@ -328,6 +328,16 @@ button {
   background: var(--bg-side);
   color: var(--fg);
 }
+/* Pinned: icon only, fixed width, never a close button. */
+.tab.pinned {
+  flex: none;
+  min-width: 0;
+  padding: 0 10px;
+}
+.tab.pinned .tab-label,
+.tab.pinned .tab-x {
+  display: none;
+}
 .tab.moving {
   opacity: 0.7;
 }
@@ -527,7 +537,8 @@ button {
 
 /* ── Grid views (Tiles, Large icons) ───────────────────────────────── */
 .list-body.v-tiles .row,
-.list-body.v-icons .row {
+.list-body.v-icons .row,
+.list-body.v-photos .row {
   display: flex;
   right: auto;
   width: calc(var(--iw) - 4px);
@@ -546,10 +557,64 @@ button {
   padding: 6px 4px 0;
 }
 .v-tiles .ico,
-.v-icons .ico {
+.v-icons .ico,
+.v-photos .ico {
   position: relative;
   display: inline-grid;
   flex: none;
+}
+/* Photos: big square-ish cells, picture on top, one line of name. */
+.v-photos .row {
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 6px 0;
+}
+.v-photos .ico {
+  width: 100%;
+  height: calc(var(--ih) - var(--fs) * 1.4 - 22px);
+  place-items: center;
+}
+.v-photos .ic {
+  width: 64px;
+  height: 64px;
+}
+.v-photos .name {
+  width: 100%;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A loaded thumbnail replaces the icon and its badge. */
+.ico .thumb {
+  display: none;
+}
+.ico.thumbed > :not(.thumb) {
+  display: none;
+}
+.ico.thumbed .thumb {
+  display: block;
+  object-fit: contain;
+  max-width: 100%;
+  max-height: 100%;
+}
+.v-tiles .ico.thumbed {
+  width: 40px;
+  height: 40px;
+  place-items: center;
+}
+.v-icons .ico.thumbed {
+  width: 64px;
+  height: 56px;
+  place-items: center;
+}
+/* The picture fills its box whatever its shape; the box never grows. */
+.ico.thumbed .thumb {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 .v-tiles .ic {
   width: 40px;
@@ -561,12 +626,14 @@ button {
 }
 /* Big icons keep thin strokes, with a light fill for body. */
 .v-tiles .ic path,
-.v-icons .ic path {
+.v-icons .ic path,
+.v-photos .ic path {
   vector-effect: non-scaling-stroke;
   stroke-width: 1.4;
 }
 .v-tiles .ic path:first-child,
-.v-icons .ic path:first-child {
+.v-icons .ic path:first-child,
+.v-photos .ic path:first-child {
   fill: currentColor;
   fill-opacity: 0.12;
 }
@@ -614,7 +681,8 @@ button {
   color: color-mix(in srgb, var(--sel-text) 75%, transparent);
 }
 .v-tiles .row.cursor,
-.v-icons .row.cursor {
+.v-icons .row.cursor,
+.v-photos .row.cursor {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent);
 }
 .v-icons .rename-box {
@@ -2521,4 +2589,30 @@ kbd {
 }
 .hs-bad {
   color: var(--danger);
+}
+
+/* Filter this folder */
+.filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-dim);
+}
+.filter-bar[hidden] {
+  display: none;
+}
+.filter-input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  color: var(--fg);
+  font: inherit;
+  outline: none;
+}
+.filter-count {
+  font-size: 11px;
+  white-space: nowrap;
 }

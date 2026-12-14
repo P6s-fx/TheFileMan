@@ -32,6 +32,7 @@ const GROUPS: [string, [string, string][]][] = [
       ['Shift+arrows', 'Extend the selection'],
       ['Ctrl+Space', 'Peek at the focused file (Settings → Files can make it add/remove the item instead)'],
       ['Ctrl+A', 'Select all'],
+      ['/ or Ctrl+Shift+F', 'Filter this folder: keep only names containing what you type (Esc clears)'],
       ['Ctrl+C / Ctrl+X / Ctrl+V', 'Copy / cut / paste'],
       ['Ctrl+Shift+C', 'Copy path'],
       ['F2', 'Rename (several selected: batch rename with a preview)'],
@@ -45,11 +46,12 @@ const GROUPS: [string, [string, string][]][] = [
     'Tabs and views',
     [
       ['Ctrl+T / Ctrl+W', 'New tab / close tab'],
+      ['Ctrl+Shift+T', 'Reopen the last closed tab (right-click a tab to pin it; sessions are in the palette)'],
       ['Ctrl+Tab / Ctrl+Shift+Tab', 'Next / previous tab'],
       ['Ctrl+N / Ctrl+Shift+W', 'New window / close this window'],
       ['Ctrl+Shift+E', 'Open the current folder in your code editor (VS Code, Cursor, …)'],
       ['Ctrl+1 … Ctrl+9', 'Go to tab'],
-      ['Ctrl+Shift+6 / 7 / 2', 'Details / tiles / large icons'],
+      ['Ctrl+Shift+6 / 7 / 2 / 3', 'Details / tiles / large icons / photos (Ctrl+wheel steps through them)'],
     ],
   ],
   [
