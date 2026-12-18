@@ -1,17 +1,22 @@
-# p6-updates on the server. Copy this folder to /opt/p6-updates (see server/README.md).
+# p6-updates on the server (server/README.md).
 #
-#   docker compose up -d                    service only, on 127.0.0.1:8080 (behind your own nginx/Caddy)
-#   COMPOSE_PROFILES=caddy in .env          also run Caddy here, with automatic HTTPS
+# The service listens on loopback only (127.0.0.1:${P6U_PORT}). In front of it,
+# either a Cloudflare tunnel (the P6s server: fileapi.p6s.in -> http://127.0.0.1:8840)
+# or the optional Caddy below (COMPOSE_PROFILES=caddy in .env) for a server
+# that serves HTTPS itself.
+name: p6-updates
+
 services:
   p6-updates:
     image: ghcr.io/p6s-fx/p6-updates:${P6U_TAG:-latest}
     restart: unless-stopped
     env_file: .env
+    # Runs as the owner of ./data (on the P6s server: p6s, 1000:1000).
+    user: "${P6U_UID:-65534}:${P6U_GID:-65534}"
     volumes:
       - ./data:/data
-    # Only reachable from this machine; the public side is the reverse proxy.
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${P6U_PORT:-8840}:8080"
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -32,7 +37,7 @@ services:
       - "443:443/udp"
     # Only the domain: the write token stays in the service's own environment.
     environment:
-      P6U_DOMAIN: ${P6U_DOMAIN:?set P6U_DOMAIN in .env}
+      P6U_DOMAIN: ${P6U_DOMAIN:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
