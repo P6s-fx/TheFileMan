@@ -25,7 +25,7 @@ curl -X PUT -H "Authorization: Bearer $P6U_TOKEN" -H 'Content-Type: application/
 
 ## Set up the Arch Linux server (once)
 
-These steps assume a domain such as `updates.example.com` whose DNS A/AAAA records point at the server.
+These steps use the domain `fileapi.p6s.in`, whose DNS A/AAAA records point at the server.
 
 **1. Docker**
 ```sh
@@ -81,7 +81,7 @@ sudo chmod 600 ~p6deploy/.ssh/authorized_keys
 | Secret | `P6U_SSH_HOST` | the server's address |
 | Secret | `P6U_SSH_USER` | `p6deploy` |
 | Secret | `P6U_SSH_PORT` | only if SSH is not on 22 |
-| Variable | `P6U_URL` | `https://updates.example.com` |
+| Variable | `P6U_URL` | `https://fileapi.p6s.in` |
 | Variable | `P6U_DEPLOY` | `true` |
 
 In Settings → Environments, create **production** (optionally with yourself as required reviewer, so each deploy waits for a click).
@@ -98,7 +98,7 @@ In Settings → Environments, create **production** (optionally with yourself as
   ```sh
   curl -X PATCH -H "Authorization: Bearer $P6U_TOKEN" -H 'Content-Type: application/json' \
     -d '{"yanked": true, "yank_reason": "Copying could stop halfway; please use 0.12.1"}' \
-    https://updates.example.com/v1/releases/0.12.0
+    https://fileapi.p6s.in/v1/releases/0.12.0
   ```
 - **Roll back the service:** on the server, `sudo -u p6deploy /opt/p6-updates/deploy.sh <older commit SHA>`.
 - **Backups:** `data/backups/releases-YYYY-MM-DD.db`, one a day, the newest 14 kept. To restore, stop the service, copy one over `data/releases.db`, start it again.
