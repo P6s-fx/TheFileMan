@@ -6,6 +6,7 @@ mod ai;
 mod archive;
 mod clip;
 mod content;
+mod devices;
 mod dragout;
 mod du;
 mod dupes;
@@ -22,6 +23,7 @@ mod lockers;
 mod mcp;
 mod meta;
 mod names;
+mod netplaces;
 mod netprobe;
 mod nlq;
 mod ocr;
@@ -29,6 +31,7 @@ mod organise;
 mod preview;
 mod pty;
 mod query;
+mod remote;
 mod rules;
 mod semantic;
 mod sync;
@@ -70,6 +73,209 @@ fn abs_all(paths: &[String]) -> Res<()> {
 /// Run blocking file-system work off the async runtime.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+}
+
+// ── Remote folders (Phase 16, docs/02-FEATURES.md A15) ──────────────────────
+
+#[derive(serde::Serialize)]
+struct ConnView {
+    #[serde(flatten)]
+    conn: remote::Conn,
+    encrypted: bool,
+    /// A password is remembered in the keychain (FTP/WebDAV).
+    remembered: bool,
+}
+
+#[tauri::command]
+async fn remote_conns() -> Res<Vec<ConnView>> {
+    blocking(|| Ok(remote::conns().into_iter().map(|c| ConnView { encrypted: c.encrypted(), remembered: c.kind != "sftp" && remote::has_saved_secret(&c.id), conn: c }).collect()))
+        .await
+}
+
+#[tauri::command]
+fn remote_save(mut conn: remote::Conn) -> Res<remote::Conn> {
+    if conn.id.is_empty() {
+        conn.id = remote::new_id();
+    }
+    if conn.port == 0 {
+        conn.port = remote::Conn::default_port(&conn.kind);
+    }
+    remote::save(conn)
+}
+
+#[tauri::command]
+fn remote_remove(id: String) -> Res<()> {
+    remote::remove(&id)
+}
+
+/// The password or passphrase the user just typed (SFTP: memory only).
+#[tauri::command]
+fn remote_login(id: String, secret: String, remember: bool) -> Res<()> {
+    remote::set_secret(&id, secret, remember)
+}
+
+#[tauri::command]
+fn remote_trust(id: String, fingerprint: String) -> Res<()> {
+    remote::trust(&id, &fingerprint)
+}
+
+#[tauri::command]
+fn remote_disconnect(id: String) {
+    remote::disconnect(&id);
+}
+
+#[tauri::command]
+fn remote_forget_password(id: String) {
+    remote::forget_saved_secret(&id);
+    remote::disconnect(&id);
+}
+
+/// The folder a connection opens at (connects if needed).
+#[tauri::command]
+async fn remote_start(id: String) -> Res<String> {
+    blocking(move || remote::start(&id)).await
+}
+
+/// Copy or move between this computer and a server (or two servers). A job; data = created paths.
+#[tauri::command]
+fn remote_copy(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, sources: Vec<String>, dest: String, mv: bool) -> Res<u32> {
+    if sources.is_empty() || sources.len() > 100_000 {
+        return Err("Nothing to copy".into());
+    }
+    for s in sources.iter().chain(std::iter::once(&dest)) {
+        remote::Loc::parse(s)?;
+    }
+    Ok(jobs.inner().spawn_ctl(app, move |c| {
+        let made = remote::copy(&sources, &dest, mv, c.cancel, c.progress)?;
+        let n = made.len();
+        Ok((format!("{} {n} item{}", if mv { "Moved" } else { "Copied" }, if n == 1 { "" } else { "s" }), None, Some(serde_json::json!({ "created": made }))))
+    }))
+}
+
+/// Download a remote file to open or preview it. A job; output = the local copy.
+#[tauri::command]
+fn remote_fetch(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, path: String) -> Res<u32> {
+    remote::split(&path)?;
+    Ok(jobs.inner().spawn_ctl(app, move |c| {
+        let local = remote::fetch(&path, c.cancel, c.progress)?;
+        Ok((String::new(), None, Some(serde_json::json!({ "local": fsops::to_string(&local) }))))
+    }))
+}
+
+#[tauri::command]
+async fn remote_mkdir(dir: String, name: String) -> Res<String> {
+    let (id, d) = remote::split(&dir)?;
+    remote::valid_name(&name)?;
+    blocking(move || {
+        let p = remote::child(&d, &name);
+        remote::with(&id, |fs| fs.mkdir(&p)).map_err(|e| remote::plain(&id, e))?;
+        Ok(remote::join_path(&id, &p))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remote_rename(path: String, name: String) -> Res<String> {
+    let (id, p) = remote::split(&path)?;
+    remote::valid_name(&name)?;
+    if p == "/" {
+        return Err("The top folder can't be renamed".into());
+    }
+    blocking(move || {
+        let to = remote::child(&remote::parent(&p), &name);
+        if remote::with(&id, |fs| fs.stat(&to)).map_err(|e| remote::plain(&id, e))?.is_some() {
+            return Err(format!("\"{name}\" already exists there"));
+        }
+        remote::with(&id, |fs| fs.rename(&p, &to)).map_err(|e| remote::plain(&id, e))?;
+        Ok(remote::join_path(&id, &to))
+    })
+    .await
+}
+
+/// Delete remote items with everything inside (permanent; the page asks first). A job.
+#[tauri::command]
+fn remote_delete(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, paths: Vec<String>) -> Res<u32> {
+    let items: Vec<(String, String)> = paths.iter().map(|p| remote::split(p)).collect::<Res<_>>()?;
+    if items.is_empty() {
+        return Err("Nothing selected".into());
+    }
+    Ok(jobs.inner().spawn(app, move |cancel, progress| {
+        let n = items.len() as u64;
+        for (i, (id, p)) in items.iter().enumerate() {
+            progress(i as u64, n, remote::base(p));
+            remote::delete_tree(id, p, cancel)?;
+        }
+        Ok((format!("Deleted {n} item{}", if n == 1 { "" } else { "s" }), None))
+    }))
+}
+
+// ── NETWORK and DEVICES (A15.6–A15.8) ─────────────────────────────────────────
+
+#[derive(serde::Serialize)]
+struct NetView {
+    places: Vec<netplaces::NetPlace>,
+    devices: Vec<devices::Device>,
+    free_letters: Vec<String>,
+}
+
+#[tauri::command]
+async fn net_places() -> Res<NetView> {
+    blocking(|| Ok(NetView { places: netplaces::places(), devices: devices::devices(), free_letters: netplaces::free_letters() })).await
+}
+
+/// Map a network drive. The password goes to Windows once; P6 keeps nothing.
+#[tauri::command]
+async fn net_map(letter: String, remote: String, user: String, password: String, reconnect: bool) -> Res<()> {
+    blocking(move || netplaces::map(&letter, &remote, &user, &password, reconnect)).await
+}
+
+#[tauri::command]
+async fn net_disconnect(letter: String) -> Res<()> {
+    blocking(move || netplaces::disconnect(&letter)).await
+}
+
+/// Copy to or from a phone or camera (A15.7). A job; data = created paths.
+#[tauri::command]
+fn device_copy(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, sources: Vec<String>, dest: String) -> Res<u32> {
+    if sources.is_empty() || sources.len() > 100_000 {
+        return Err("Nothing to copy".into());
+    }
+    for p in sources.iter().chain(std::iter::once(&dest)) {
+        if devices::is_device(p) { devices::segments(p).map(|_| ())? } else { abs(p).map(|_| ())? }
+    }
+    if !devices::is_device(&dest) && !sources.iter().all(|s| devices::is_device(s)) {
+        return Err("Copy between this computer and a device".into());
+    }
+    Ok(jobs.inner().spawn_ctl(app, move |c| {
+        let made = devices::copy(&sources, &dest, c.cancel, c.progress)?;
+        let n = made.len();
+        Ok((format!("Copied {n} item{}", if n == 1 { "" } else { "s" }), None, Some(serde_json::json!({ "created": made }))))
+    }))
+}
+
+/// A local copy of a file on a device, to open or preview it. A job; data = { local }.
+#[tauri::command]
+fn device_fetch(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, path: String) -> Res<u32> {
+    devices::segments(&path)?;
+    let dir = indexer::data_dir().join("tmp").join("device").join(format!("{:08x}", crc32fast::hash(path.as_bytes())));
+    Ok(jobs.inner().spawn_ctl(app, move |c| {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let made = devices::copy(std::slice::from_ref(&path), &fsops::to_string(&dir), c.cancel, c.progress)?;
+        let local = made.into_iter().next().ok_or("Nothing was copied")?;
+        Ok((String::new(), None, Some(serde_json::json!({ "local": local }))))
+    }))
+}
+
+#[tauri::command]
+fn device_delete(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, paths: Vec<String>) -> Res<u32> {
+    for p in &paths {
+        devices::segments(p)?;
+    }
+    Ok(jobs.inner().spawn(app, move |cancel, _| {
+        devices::delete(&paths, cancel)?;
+        Ok((format!("Deleted {} item{}", paths.len(), if paths.len() == 1 { "" } else { "s" }), None))
+    }))
 }
 
 // ── Power tools (Phase 15, docs/02-FEATURES.md A14) ─────────────────────────
@@ -294,6 +500,16 @@ fn places() -> Vec<fsops::Place> {
 
 #[tauri::command]
 async fn list_dir(path: String, show_hidden: bool) -> Res<Vec<fsops::Entry>> {
+    // The folder tree lists servers, devices and \\server the same way.
+    if remote::is_remote(&path) {
+        return blocking(move || remote::entries(&path, show_hidden)).await;
+    }
+    if devices::is_device(&path) {
+        return blocking(move || devices::list(&path)).await;
+    }
+    if netplaces::is_server_root(&path) {
+        return blocking(move || netplaces::shares(&path)).await;
+    }
     abs(&path)?;
     blocking(move || {
         netprobe::check(&path)?;
@@ -312,6 +528,15 @@ struct ListAny {
 /// A folder's items, or those of a folder inside an archive (`…\a.zip\docs`).
 #[tauri::command]
 async fn list_any(path: String, show_hidden: bool) -> Res<ListAny> {
+    if remote::is_remote(&path) {
+        return blocking(move || Ok(ListAny { entries: remote::entries(&path, show_hidden)?, archive: None })).await;
+    }
+    if devices::is_device(&path) {
+        return blocking(move || Ok(ListAny { entries: devices::list(&path)?, archive: None })).await;
+    }
+    if netplaces::is_server_root(&path) {
+        return blocking(move || Ok(ListAny { entries: netplaces::shares(&path)?, archive: None })).await;
+    }
     abs(&path)?;
     blocking(move || {
         netprobe::check(&path)?;
@@ -364,6 +589,15 @@ fn arc_item(path: &str) -> Res<(std::path::PathBuf, String)> {
 
 #[tauri::command]
 async fn list_subdirs(path: String, show_hidden: bool) -> Res<Vec<fsops::Entry>> {
+    if remote::is_remote(&path) {
+        return blocking(move || Ok(remote::entries(&path, show_hidden)?.into_iter().filter(|e| e.is_dir).collect())).await;
+    }
+    if devices::is_device(&path) {
+        return blocking(move || Ok(devices::list(&path)?.into_iter().filter(|e| e.is_dir).collect())).await;
+    }
+    if netplaces::is_server_root(&path) {
+        return blocking(move || netplaces::shares(&path)).await;
+    }
     abs(&path)?;
     blocking(move || {
         netprobe::check(&path)?;
@@ -1670,6 +1904,25 @@ pub fn run() {
             actions_set,
             action_run,
             expand_path,
+            remote_conns,
+            remote_save,
+            remote_remove,
+            remote_login,
+            remote_trust,
+            remote_disconnect,
+            remote_forget_password,
+            remote_start,
+            remote_copy,
+            remote_fetch,
+            remote_mkdir,
+            remote_rename,
+            remote_delete,
+            net_places,
+            net_map,
+            net_disconnect,
+            device_copy,
+            device_fetch,
+            device_delete,
             list_dir,
             list_any,
             archive_temp,

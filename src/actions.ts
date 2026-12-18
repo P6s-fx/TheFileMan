@@ -2,7 +2,7 @@
 import { api, errText, type Entry } from './api';
 import { confirmDialog, sticky, toast } from './dialogs';
 import { extOf, viewKind, type OpenHow } from './filetypes';
-import { baseName, parentOf, samePath } from './dom';
+import { baseName, isRemote, isVirtual, parentOf, samePath } from './dom';
 import { addRecent } from './recent';
 import { isSmart, smartEntries } from './smart';
 import { archiveOf, canChange, insideArchive, isArchiveName, noteArchive } from './archives';
@@ -28,6 +28,10 @@ export const ui = {
   view: async (_path: string): Promise<void> => {},
   /** What the palette's commands need (main.ts); Settings → Shortcuts lists them. */
   commandCtx: (): unknown => null,
+  /** Redraw the tree's NETWORK and DEVICES (tree.ts). */
+  refreshNet: (): void => {},
+  /** Send a pane to the home folder (main.ts). */
+  goHome: (_pane: PaneId): void => {},
 };
 
 /** Per pane: the newest folder load, so an older, slower one is dropped. */
@@ -71,7 +75,16 @@ export const navigate = async (path: string, push = true, which: PaneId = active
     if (!smart) api.watchDir(watchTarget(path), which).catch(() => {});
     return true;
   } catch (e) {
-    if (seq === loadSeq[which]) toast(errText(e), 'error');
+    if (seq !== loadSeq[which]) return false;
+    const msg = errText(e);
+    // A server that needs a password or a host-key decision first (A15.3).
+    if (msg.startsWith('P6R:')) {
+      clearTimeout(slow);
+      (note as HTMLElement | null)?.remove();
+      const m = await import('./remoteui');
+      return (await m.unlock(path, msg)) ? navigate(path, push, which) : false;
+    }
+    toast(msg, 'error');
     return false;
   } finally {
     clearTimeout(slow);
@@ -143,6 +156,8 @@ export const openInDefaultApp = async (path: string): Promise<void> => {
 export const openEntry = async (e: Pick<Entry, 'path' | 'is_dir'>, how?: OpenHow): Promise<void> => {
   if (e.is_dir) return void (await navigate(e.path));
   const name = baseName(e.path);
+  // On a server or a device: downloaded first, then opened (A15.2).
+  if (isVirtual(e.path)) return import('./remoteui').then((m) => m.openRemote(e, (how ?? howToOpen(name)) === 'viewer' ? 'viewer' : 'system'));
   // Archives open like folders, unless a rule for the extension says otherwise (A13.1).
   const asFolder = !how && isArchiveName(name) && settings.get().archivesAsFolders && !settings.get().openRules[extOf(name)];
   // An item inside an archive is copied out to P6's temporary folder first (A13.2).
@@ -215,8 +230,10 @@ export const copySel = (cut: boolean): void => {
   if (!paths.length) return;
   clipboard.set({ paths, cut });
   osSynced = false;
+  // Remote and device items exist only in P6: clear the system clipboard so an older copy can't paste instead.
+  if (paths.some(isVirtual)) void api.clipClear().catch(() => {});
   // Also on the system clipboard, so Explorer / other apps can paste (A2.6).
-  void api.clipSet(paths, cut).then(() => ((osSynced = true), osClip.set(true)), () => {});
+  else void api.clipSet(paths, cut).then(() => ((osSynced = true), osClip.set(true)), () => {});
   toast(`${cut ? 'Cut' : 'Copied'} ${paths.length} item${paths.length > 1 ? 's' : ''}`);
 };
 
@@ -257,6 +274,7 @@ export const paste = async (dest = cwd.get()): Promise<void> => {
   // another app paste here; P6's own copy is the fallback if it can't be read.
   let clip = clipboard.get();
   try {
+    if (clip?.paths.some(isVirtual)) throw 0; // only P6 holds these
     const os = await api.clipGet();
     if (os) clip = os;
     else if (osSynced) clip = null;
@@ -278,6 +296,7 @@ let working = false;
 export const moveOrCopy = async (paths: string[], dest: string, isMove: boolean): Promise<void> => {
   // Guards only the asking part (a held key or a second drop); the copy itself is a job.
   if (working || !paths.length) return;
+  if (isVirtual(dest) || paths.some(isVirtual)) return import('./remoteui').then((m) => m.copyTo(paths, dest, isMove));
   const intoArchive = !!archiveOf(dest);
   const fromArchive = insideArchive(paths[0]);
   if (isSmart(dest) && !realFolder(dest)) return;
@@ -298,6 +317,7 @@ export const deleteSel = async (permanent: boolean): Promise<void> => {
   const paths = selectedPaths();
   if (!paths.length) return;
   const what = paths.length === 1 ? `"${baseName(paths[0])}"` : `${paths.length} items`;
+  if (isVirtual(paths[0])) return import('./remoteui').then((m) => m.deleteRemote(paths));
   if (insideArchive(paths[0])) {
     if (!changeable(paths[0])) return;
     const arc = baseName(archiveOf(paths[0]) ?? '');
@@ -332,6 +352,7 @@ export const deleteSel = async (permanent: boolean): Promise<void> => {
 export const newFolder = async (): Promise<void> => {
   const dir = cwd.get();
   if (!dir || !realFolder(dir)) return;
+  if (isVirtual(dir)) return import('./remoteui').then((m) => m.mkdirRemote(dir));
   try {
     const e = await api.createFolder(dir, 'New folder');
     await refresh();
@@ -345,6 +366,7 @@ export const newFolder = async (): Promise<void> => {
 export const newTextFile = async (): Promise<void> => {
   const dir = cwd.get();
   if (!dir || !realFolder(dir)) return;
+  if (isVirtual(dir)) return toast('Make the file on this computer, then copy it here.');
   try {
     const e = await api.createFile(dir, 'New text file.txt');
     await refresh();
@@ -357,6 +379,7 @@ export const newTextFile = async (): Promise<void> => {
 
 export const renameTo = async (path: string, newName: string): Promise<void> => {
   if (!newName || newName === baseName(path)) return;
+  if (isVirtual(path)) return import('./remoteui').then((m) => m.renameRemote(path, newName));
   if (insideArchive(path)) {
     if (changeable(path)) await import('./arcjobs').then((m) => m.changeArchive('rename', [path], null, newName));
     return;
@@ -415,8 +438,15 @@ const writeClipboard = async (text: string, label: string): Promise<void> => {
   }
 };
 
-export const copyPaths = (paths = selectedPaths()): Promise<void> =>
-  writeClipboard((paths.length ? paths : [cwd.get()]).join('\n'), paths.length > 1 ? 'Paths' : 'Path');
+export const copyPaths = async (paths = selectedPaths()): Promise<void> => {
+  let list = paths.length ? paths : [cwd.get()];
+  // Server paths as URLs (sftp://user@host/dir) that the address bar opens again.
+  if (list.some(isRemote)) {
+    const m = await import('./remoteui');
+    list = await Promise.all(list.map((p) => (isRemote(p) ? m.urlOf(p) : p)));
+  }
+  return writeClipboard(list.join('\n'), list.length > 1 ? 'Paths' : 'Path');
+};
 
 export const copyNames = (paths = selectedPaths()): Promise<void> =>
   writeClipboard(paths.map(baseName).join('\n'), paths.length > 1 ? 'Names' : 'Name');
@@ -441,7 +471,8 @@ export const openWith = async (path: string): Promise<void> => {
 export const compareSelected = (): Promise<void> => import('./filediff').then((m) => m.compareSelected());
 
 /** Properties dialog (its own chunk: folder size, checksums). */
-export const properties = (path: string): Promise<void> => import('./props').then((m) => m.properties(path));
+export const properties = (path: string): Promise<void> =>
+  isVirtual(path) ? import('./remoteui').then((m) => m.propsRemote(path)) : import('./props').then((m) => m.properties(path));
 
 export const selectAll = (): void => selection.set(new Set(entries.get().map((e) => e.path)));
 

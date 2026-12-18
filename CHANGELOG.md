@@ -4,6 +4,27 @@ Notable changes to P6 File Manager. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-19
+
+Phase 16: servers, network drives and devices.
+
+### Added
+- **Connect to server**: SFTP, FTP, FTPS and WebDAV (http or https) open like folders, in tabs and in a new **Network** section of the tree. Add one from the tree ("Connect to server…"), the palette, or by typing `sftp://user@host`, `ftp://…`, `dav://…` in the address bar.
+- On a server you can browse, preview, open, copy in and out (also straight between two servers), move, rename, make folders, delete (it asks first: servers have no Recycle Bin) and see Properties. Copies never overwrite: a clashing name gets " (2)".
+- **SFTP sign-in** uses your key file, your SSH agent or your usual `~/.ssh` keys before asking for a password. P6 shows a new server's fingerprint once and refuses to connect if it later changes.
+- **Passwords**: SFTP passwords are kept only until P6 closes. FTP and WebDAV can remember theirs in the system keychain; "Forget password" and "Remove server" delete it.
+- **Network drives (Windows)**: mapped drives and WSL distros in the tree, `\\server` lists its shares, and "Map network drive…" / "Disconnect" from the tree or palette.
+- **Linux**: network mounts (SMB, NFS, SSHFS) and GVFS places show in the Network section.
+- **Phones and cameras (Windows)**: connected devices show under Devices; browse them, copy photos off, copy files on, delete.
+- "Copy path" on a server item gives a link such as `sftp://user@host:2222/docs`, which the address bar opens again.
+
+### Changed
+- A server that doesn't answer reports so within about 10 seconds, and the list and tree never wait on it.
+- The address bar, splitter dragging and drag-and-drop from other apps now load on demand, keeping start-up small.
+
+### Fixed
+- Alt+Enter in the file list opened the file instead of showing Properties.
+
 ## [0.15.0] - 2026-12-18
 
 Phase 15: power and developer tools.

@@ -55,7 +55,21 @@ const dateFmt = new Intl.DateTimeFormat(undefined, {
 });
 export const formatDate = (ms: number): string => (ms > 0 ? dateFmt.format(ms) : '');
 
-export const sep = (path: string): string => (path.includes('\\') ? '\\' : '/');
+export const sep = (path: string): string => (path.includes('\\') && !VROOT.test(path) ? '\\' : '/');
+
+// Remote and device folders (A15): `remote://<id>/<path>`, `device://<name>/<folders>`.
+const VROOT = /^(remote|device):\/\/[^/]*/;
+/** Not on this computer's disks: a server or a phone. */
+export const isVirtual = (path: string): boolean => VROOT.test(path);
+export const isRemote = (path: string): boolean => path.startsWith('remote://');
+export const isDevice = (path: string): boolean => path.startsWith('device://');
+/** Names for remote roots (connection id → name), filled when the connections load. */
+export const virtualNames = new Map<string, string>();
+/** "remote://abc/" or "device://Phone". */
+export const virtualRoot = (path: string): string => {
+  const m = VROOT.exec(path)?.[0] ?? '';
+  return isRemote(path) ? `${m}/` : m;
+};
 
 export const joinPath = (dir: string, name: string): string => {
   const s = sep(dir);
@@ -63,6 +77,15 @@ export const joinPath = (dir: string, name: string): string => {
 };
 
 export const parentOf = (path: string): string | null => {
+  if (isVirtual(path)) {
+    const root = virtualRoot(path);
+    const rest = path.slice(root.length).replace(/\/+$/, '');
+    if (!rest) return null;
+    const i = rest.lastIndexOf('/');
+    return i <= 0 ? root : root.replace(/\/$/, '') + (rest.startsWith('/') ? '' : '/') + rest.slice(0, i);
+  }
+  // \\server is the top: its shares are listed there.
+  if (/^\\\\[^\\]+\\?$/.test(path)) return null;
   const s = sep(path);
   const trimmed = path.length > 3 && path.endsWith(s) ? path.slice(0, -1) : path;
   const i = trimmed.lastIndexOf(s);
@@ -75,6 +98,10 @@ export const parentOf = (path: string): string | null => {
 };
 
 export const baseName = (path: string): string => {
+  if (isVirtual(path) && path.length <= virtualRoot(path).length) {
+    const id = virtualRoot(path).replace(/^\w+:\/\//, '').replace(/\/$/, '');
+    return virtualNames.get(id) ?? id;
+  }
   const s = sep(path);
   const t = path.length > 3 && path.endsWith(s) ? path.slice(0, -1) : path;
   return t.slice(t.lastIndexOf(s) + 1) || t;

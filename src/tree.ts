@@ -38,6 +38,7 @@ const forget = (row: HTMLElement): void => {
 let container: HTMLElement;
 let pinBox: HTMLElement;
 let smartBox: HTMLElement;
+let netBox: HTMLElement;
 let active: TNode | null = null;
 let ctxHandler: (e: MouseEvent, path: string, isDir: boolean) => void = () => {};
 
@@ -79,12 +80,18 @@ const makeRow = (
   return node;
 };
 
-const loadKids = async (n: TNode): Promise<void> => {
+const loadKids = async (n: TNode, retry = true): Promise<void> => {
   let list: Entry[];
   try {
     list = await api.listDir(n.path, settings.get().showHidden);
   } catch (e) {
-    toast(errText(e), 'error');
+    const msg = errText(e);
+    // A server that needs a password or a host-key decision first (A15.3).
+    if (msg.startsWith('P6R:') && retry) {
+      if (await (await import('./remoteui')).unlock(n.path, msg)) return loadKids(n, false);
+      return;
+    }
+    toast(msg, 'error');
     return;
   }
   if (!n.kids) {
@@ -186,6 +193,11 @@ export const buildTree = async (host: HTMLElement): Promise<void> => {
       container.append(n.row);
     }
   }
+  // NETWORK and DEVICES (A15): drawn by the lazy remoteui.ts once the window is up.
+  netBox = h('div');
+  container.append(netBox);
+  ui.refreshNet = renderNet;
+  setTimeout(renderNet, 400);
 
   on(container, 'click', (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>('.tree-row');
@@ -198,6 +210,7 @@ export const buildTree = async (host: HTMLElement): Promise<void> => {
       return;
     }
     if (isSmart(n.path)) return void navigate(n.path);
+    if (special(n.path)) return;
     if (n.isDir) {
       // First click opens the folder and expands it; clicking the folder that is
       // already open toggles it (collapse / expand) without navigating again.
@@ -248,6 +261,7 @@ export const buildTree = async (host: HTMLElement): Promise<void> => {
         }
         break;
       case 'Enter':
+        if (n && special(n.path)) break;
         if (n && isSmart(n.path)) void navigate(n.path);
         else if (n) void (n.isDir ? navigate(n.path) : openEntry({ path: n.path, is_dir: false }));
         break;
@@ -273,6 +287,33 @@ export const buildTree = async (host: HTMLElement): Promise<void> => {
   });
 
   ui.revealInTree = (dir) => void revealInTree(dir);
+};
+
+// ── NETWORK and DEVICES (A15) ───────────────────────────────────────────────
+
+const clearBox = (box: HTMLElement): void => {
+  for (const row of box.querySelectorAll<HTMLElement>('.tree-row')) forget(row);
+  for (let i = roots.length - 1; i >= 0; i--) if (box.contains(roots[i].row)) roots.splice(i, 1);
+  box.replaceChildren();
+};
+
+const netRow = (name: string, path: string, isDir: boolean, iconName: string, title?: string): HTMLElement => {
+  const n = makeRow(name, path, isDir, 0, iconName);
+  if (title) n.row.title = title;
+  if (isDir) roots.push(n);
+  return n.row;
+};
+
+const renderNet = (): void => void import('./remoteui').then((m) => m.renderNet(netBox, netRow, clearBox)).then(() => {
+    if (cwd.get()) void revealInTree(cwd.get());
+  });
+
+/** Rows that act instead of opening a folder: "Connect to server…", a server (opens at its start folder). */
+const special = (path: string): boolean => {
+  if (path.startsWith('p6://action/')) return (void import('./remoteui').then((m) => m.treeAction(path)), true);
+  const server = /^remote:\/\/([a-z0-9]+)\/$/.exec(path);
+  if (server && !samePath(path, cwd.get())) return (void import('./remoteui').then((m) => m.openConn(server[1])), true);
+  return false;
 };
 
 // ── Pinned folders (B4) ─────────────────────────────────────────────────────

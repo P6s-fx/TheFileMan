@@ -483,6 +483,18 @@ Why: copying and moving are one blocking call today. There is no progress, no pa
 
 **Exit criteria:** a slow or dropped remote never blocks the UI; credentials only in the OS keychain.
 
+**Status (done, 2026-12-19):**
+- Done: Remote folders (`remote/`: `sftp.rs` on russh, `ftp.rs` on suppaftp, `dav.rs` on reqwest; lazy `remoteui.ts`). Servers open as `remote://<id>/path` in tabs, the tree's Network section, the address bar (`sftp://user@host:port/dir`, `ftp://`, `ftps://`, `dav://`, `davs://`) and the palette. Browse, open, preview, copy in/out/between servers, move, rename, new folder, delete, Properties. "Copy path" gives a URL the address bar opens again.
+- Done: SFTP signs in with a key file, the SSH agent (Windows OpenSSH or Pageant), the usual `~/.ssh` keys, then a password; host keys follow known_hosts rules (accept once, refuse if changed).
+- Done: Network section: mapped drives, `\\server` share lists, Map / Disconnect network drive (Windows), WSL distros; on Linux, CIFS/NFS/SSHFS mounts and GVFS places. Phones and cameras (MTP) through the Windows shell (`devices.rs`).
+- Deferred: LAN transfer between P6 installs (A15.9). It was optional and needs its own security design (pairing, encryption); it moves to a later phase.
+- **Exit criteria, measured** (dev build against local SFTP, FTP and WebDAV test servers):
+  - A server that never answers reports "did not answer in time" after 10.1 s; the page never paused more than 66 ms meanwhile. The list and the tree share one connection attempt, and a failure is remembered for 5 s so other callers don't each wait.
+  - A dropped connection is reopened once by itself (unit test `live_servers`: sessions killed mid-way, then listing and copying again).
+  - Passwords: never in `remotes.json`; SFTP in memory only; FTP/WebDAV "remember" goes to the keychain (shown as remembered after a restart of the session), and Forget/Remove left no `remote:` entry in Windows Credential Manager.
+- Not tested on real hardware: phones and cameras (no device connected), mapping a real SMB share, WSL listing, and all Linux paths (not compiled here; CI checks them).
+- **Phase 16 complete (v0.16.0).**
+
 ## Phase 17: Trust and reach (target v1.0.0)
 **Deliverables**
 - **Code signing** (SignPath Foundation or Certum; binaries, then installers).
