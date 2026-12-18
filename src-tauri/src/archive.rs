@@ -6,10 +6,13 @@
 //! symlinks are never created, and the real number of bytes written is capped.
 
 use crate::fsops::unique_path;
+use parking_lot::Mutex;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -26,28 +29,48 @@ pub enum Kind {
     TarGz,
     TarBz2,
     TarXz,
+    TarZst,
     Gz,
     Bz2,
     Xz,
+    Zst,
+    /// ISO 9660 disc image (read-only).
+    Iso,
 }
 
 /// Archive type from the file name (case-insensitive).
 pub fn kind_of(path: &Path) -> Option<Kind> {
     let n = path.file_name()?.to_string_lossy().to_lowercase();
-    let k = if n.ends_with(".tar.gz") || n.ends_with(".tgz") {
+    // Split archives (7-Zip style byte splits): only the first part opens.
+    if let Some(stem) = n.strip_suffix(".001") {
+        return if stem.ends_with(".zip") {
+            Some(Kind::Zip)
+        } else if stem.ends_with(".7z") {
+            Some(Kind::SevenZ)
+        } else {
+            None
+        };
+    }
+    let k = if n.ends_with(".tar.zst") || n.ends_with(".tzst") {
+        Kind::TarZst
+    } else if n.ends_with(".tar.gz") || n.ends_with(".tgz") {
         Kind::TarGz
     } else if n.ends_with(".tar.bz2") || n.ends_with(".tbz2") || n.ends_with(".tbz") {
         Kind::TarBz2
     } else if n.ends_with(".tar.xz") || n.ends_with(".txz") {
         Kind::TarXz
-    } else if n.ends_with(".tar") {
+    } else if n.ends_with(".tar") || n.ends_with(".cbt") {
         Kind::Tar
-    } else if n.ends_with(".zip") || n.ends_with(".jar") || n.ends_with(".apk") || n.ends_with(".nupkg") {
+    } else if n.ends_with(".zip") || n.ends_with(".jar") || n.ends_with(".apk") || n.ends_with(".nupkg") || n.ends_with(".cbz") {
         Kind::Zip
-    } else if n.ends_with(".7z") {
+    } else if n.ends_with(".7z") || n.ends_with(".cb7") {
         Kind::SevenZ
-    } else if n.ends_with(".rar") {
+    } else if n.ends_with(".rar") || n.ends_with(".cbr") {
         Kind::Rar
+    } else if n.ends_with(".iso") {
+        Kind::Iso
+    } else if n.ends_with(".zst") {
+        Kind::Zst
     } else if n.ends_with(".gz") {
         Kind::Gz
     } else if n.ends_with(".bz2") {
@@ -64,7 +87,10 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
 pub fn base_name(path: &Path) -> String {
     let n = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let lower = n.to_lowercase();
-    for suf in [".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".tbz", ".txz", ".tar", ".zip", ".7z", ".rar", ".gz", ".bz2", ".xz", ".jar", ".apk", ".nupkg"] {
+    for suf in [
+        ".zip.001", ".7z.001", ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tgz", ".tbz2", ".tbz", ".txz", ".tzst", ".tar", ".zip", ".7z", ".rar", ".gz", ".bz2", ".xz", ".zst",
+        ".jar", ".apk", ".nupkg", ".cbz", ".cbr", ".cb7", ".cbt", ".iso",
+    ] {
         if lower.ends_with(suf) && n.len() > suf.len() {
             return n[..n.len() - suf.len()].to_string();
         }
@@ -160,13 +186,32 @@ struct Sink<'a> {
     last_emit: Instant,
     ctl: &'a Ctl<'a>,
     skipped: Vec<String>,
+    sel: Option<&'a Sel>,
 }
 
 impl<'a> Sink<'a> {
     fn new(dest: &Path, total_hint: u64, ctl: &'a Ctl<'a>) -> Result<Self, String> {
         fs::create_dir_all(dest).map_err(|e| e.to_string())?;
         let dest_canon = dest.canonicalize().map_err(|e| e.to_string())?;
-        Ok(Sink { dest: dest.to_path_buf(), dest_canon, written: 0, entries: 0, total_hint, last_emit: Instant::now() - Duration::from_secs(1), ctl, skipped: Vec::new() })
+        Ok(Sink {
+            dest: dest.to_path_buf(),
+            dest_canon,
+            written: 0,
+            entries: 0,
+            total_hint,
+            last_emit: Instant::now() - Duration::from_secs(1),
+            ctl,
+            skipped: Vec::new(),
+            sel: None,
+        })
+    }
+
+    /// The name to write an entry under, or `None` when a selection leaves it out.
+    fn wants(&self, raw: &str) -> Option<String> {
+        match self.sel {
+            None => Some(raw.to_string()),
+            Some(s) => s.map(raw),
+        }
     }
 
     fn emit(&mut self, name: &str, force: bool) {
@@ -211,6 +256,8 @@ impl<'a> Sink<'a> {
     }
 
     fn dir(&mut self, raw_name: &str) -> Result<(), String> {
+        let Some(name) = self.wants(raw_name) else { return Ok(()) };
+        let raw_name = name.as_str();
         self.count_entry()?;
         if let Some(p) = self.target(raw_name) {
             self.check_parent(&p.join("x"))?;
@@ -220,6 +267,8 @@ impl<'a> Sink<'a> {
 
     /// Write one file from `r`. Returns the path written (or None if skipped).
     fn file(&mut self, raw_name: &str, r: &mut dyn Read, mtime: Option<std::time::SystemTime>) -> Result<Option<PathBuf>, String> {
+        let Some(name) = self.wants(raw_name) else { return Ok(None) };
+        let raw_name = name.as_str();
         self.count_entry()?;
         let Some(p) = self.target(raw_name) else { return Ok(None) };
         self.check_parent(&p)?;
@@ -313,15 +362,22 @@ fn pw_err(e: String, pw: Option<&str>) -> String {
 /// Extract `archive` into `dest` (created if missing). On error or cancel the
 /// files written so far stay, so the user can see what happened. `password`
 /// is used for encrypted zip, 7z and rar archives and is never stored.
+#[cfg(test)]
 pub fn extract(archive: &Path, dest: &Path, ctl: &Ctl, password: Option<&str>) -> Result<ExtractResult, String> {
+    extract_sel(archive, dest, ctl, password, None)
+}
+
+/// Like `extract`, but only the entries `sel` picks, renamed as it says.
+pub fn extract_sel(archive: &Path, dest: &Path, ctl: &Ctl, password: Option<&str>, sel: Option<&Sel>) -> Result<ExtractResult, String> {
     let kind = kind_of(archive).ok_or("Not a supported archive")?;
     let size = fs::metadata(archive).map_err(|e| e.to_string())?.len();
     let pw = password.filter(|p| !p.is_empty());
     let sink = match kind {
-        Kind::Zip => extract_zip(archive, dest, ctl, pw),
-        Kind::SevenZ => extract_7z(archive, dest, ctl, pw),
-        Kind::Rar => extract_rar(archive, dest, ctl, pw),
-        _ => extract_stream(archive, kind, dest, size, ctl),
+        Kind::Zip => extract_zip(archive, dest, ctl, pw, sel),
+        Kind::SevenZ => extract_7z(archive, dest, ctl, pw, sel),
+        Kind::Rar => extract_rar(archive, dest, ctl, pw, sel),
+        Kind::Iso => extract_iso(archive, dest, ctl, sel),
+        _ => extract_stream(archive, kind, dest, size, ctl, sel),
     };
     let mut sink = sink.map_err(|e| pw_err(e, pw))?;
     sink.emit("", true);
@@ -343,9 +399,20 @@ fn zip_err(e: zip::result::ZipError) -> String {
     }
 }
 
-fn extract_zip<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>, pw: Option<&str>) -> Result<Sink<'a>, String> {
-    let mut z = zip::ZipArchive::new(BufReader::new(File::open(archive).map_err(|e| e.to_string())?)).map_err(|e| format!("Not a valid ZIP: {}", e))?;
-    let total: u64 = (0..z.len()).filter_map(|i| z.by_index_raw(i).ok().map(|f| f.size())).sum();
+fn open_zip(archive: &Path) -> Result<zip::ZipArchive<BufReader<Input>>, String> {
+    zip::ZipArchive::new(BufReader::new(Input::open(archive).map_err(|e| e.to_string())?)).map_err(|e| format!("Not a valid ZIP: {}", e))
+}
+
+fn extract_zip<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>, pw: Option<&str>, sel: Option<&'a Sel>) -> Result<Sink<'a>, String> {
+    let mut z = open_zip(archive)?;
+    let picked =
+        |z: &mut zip::ZipArchive<_>, i: usize| -> bool { sel.is_none_or(|s| z.by_index_raw(i).ok().and_then(|f| f.name().ok().map(|n| s.map(&n).is_some())).unwrap_or(false)) };
+    let mut total = 0u64;
+    for i in 0..z.len() {
+        if picked(&mut z, i) {
+            total += z.by_index_raw(i).map(|f| f.size()).unwrap_or(0);
+        }
+    }
     if let Some(p) = pw {
         // ZipCrypto's header check lets ~1 in 256 wrong passwords through; only the
         // checksum at the end of an entry catches them. Read the smallest encrypted
@@ -357,7 +424,11 @@ fn extract_zip<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>, pw: Option<&st
         }
     }
     let mut sink = Sink::new(dest, total, ctl)?;
+    sink.sel = sel;
     for i in 0..z.len() {
+        if !picked(&mut z, i) {
+            continue;
+        }
         let mut f = match pw {
             Some(p) => z.by_index_decrypt(i, p.as_bytes()),
             None => z.by_index(i),
@@ -381,14 +452,25 @@ fn extract_zip<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>, pw: Option<&st
     Ok(sink)
 }
 
-fn extract_7z<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>, pw: Option<&str>) -> Result<Sink<'a>, String> {
-    use sevenz_rust2::{ArchiveReader, Password};
+fn extract_7z<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>, pw: Option<&str>, sel: Option<&'a Sel>) -> Result<Sink<'a>, String> {
+    use sevenz_rust2::{ArchiveReader, EntryDecision, Password};
     let password = pw.map(Password::from).unwrap_or_else(Password::empty);
-    let mut r = ArchiveReader::open(archive, password).map_err(|e| seven_err(&e.to_string(), pw))?;
-    let total: u64 = r.archive().files.iter().map(|f| f.size).sum();
+    let input = BufReader::new(Input::open(archive).map_err(|e| e.to_string())?);
+    let mut r = ArchiveReader::new(input, password).map_err(|e| seven_err(&e.to_string(), pw))?;
+    let wanted = |name: &str| sel.is_none_or(|s| s.map(name).is_some());
+    let total: u64 = r.archive().files.iter().filter(|f| wanted(&f.name)).map(|f| f.size).sum();
+    // With a selection, stop once its last entry is written (no need to decode the rest).
+    let mut left = r.archive().files.iter().filter(|f| !f.is_anti_item && wanted(&f.name)).count();
     let mut sink = Sink::new(dest, total, ctl)?;
+    sink.sel = sel;
     let mut failure: Option<String> = None;
-    let res = r.for_each_entries(|entry, reader| {
+    let res = r.for_each_entries_with_decision(|entry, reader| {
+        if sel.is_some() && left == 0 {
+            return Ok(EntryDecision::Stop);
+        }
+        if !entry.is_anti_item && wanted(&entry.name) {
+            left = left.saturating_sub(1);
+        }
         let step = if entry.is_anti_item {
             Ok(())
         } else if entry.is_directory {
@@ -398,10 +480,10 @@ fn extract_7z<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>, pw: Option<&str
             sink.file(&entry.name, reader, t).map(|_| ())
         };
         match step {
-            Ok(()) => Ok(true),
+            Ok(()) => Ok(EntryDecision::Continue),
             Err(e) => {
                 failure = Some(e);
-                Ok(false)
+                Ok(EntryDecision::Stop)
             }
         }
     });
@@ -420,7 +502,7 @@ fn seven_err(e: &str, pw: Option<&str>) -> String {
     }
 }
 
-fn extract_rar<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>, pw: Option<&str>) -> Result<Sink<'a>, String> {
+fn extract_rar<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>, pw: Option<&str>, sel: Option<&'a Sel>) -> Result<Sink<'a>, String> {
     use unrar::error::Code;
     let rar_err = |e: unrar::error::UnrarError| match e.code {
         Code::MissingPassword => NEED_PASSWORD.to_string(),
@@ -434,18 +516,27 @@ fn extract_rar<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>, pw: Option<&st
     let mut total = 0u64;
     for e in open().as_first_part().open_for_listing().map_err(rar_err)? {
         let e = e.map_err(rar_err)?;
+        let name = e.filename.to_string_lossy();
+        if sel.is_some_and(|s| s.map(&name).is_none()) {
+            continue;
+        }
         if e.is_encrypted() && pw.is_none() {
             return Err(NEED_PASSWORD.into());
         }
         total += e.unpacked_size;
     }
     let mut sink = Sink::new(dest, total, ctl)?;
+    sink.sel = sel;
     let mut cur = open().as_first_part().open_for_processing().map_err(rar_err)?;
     while let Some(h) = cur.read_header().map_err(rar_err)? {
         let entry = h.entry();
-        let name = entry.filename.to_string_lossy().to_string();
+        let raw = entry.filename.to_string_lossy().to_string();
+        let Some(name) = sink.wants(&raw) else {
+            cur = h.skip().map_err(rar_err)?;
+            continue;
+        };
         if entry.is_directory() {
-            sink.dir(&name)?;
+            sink.dir(&raw)?;
             cur = h.skip().map_err(rar_err)?;
             continue;
         }
@@ -473,16 +564,42 @@ fn extract_rar<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>, pw: Option<&st
     Ok(sink)
 }
 
-fn extract_stream<'a>(archive: &Path, kind: Kind, dest: &Path, size: u64, ctl: &'a Ctl<'a>) -> Result<Sink<'a>, String> {
-    let pos = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let input = CountingReader { inner: BufReader::new(File::open(archive).map_err(|e| e.to_string())?), pos: pos.clone() };
-    let reader: Box<dyn Read> = match kind {
+/// The decompressed bytes of a stream format (tar family and single-file .gz/.bz2/.xz/.zst).
+fn decoder<'r>(input: impl Read + 'r, kind: Kind) -> Result<Box<dyn Read + 'r>, String> {
+    Ok(match kind {
         Kind::Tar => Box::new(input),
         Kind::TarGz | Kind::Gz => Box::new(flate2::read::MultiGzDecoder::new(input)),
         Kind::TarBz2 | Kind::Bz2 => Box::new(bzip2::read::MultiBzDecoder::new(input)),
         Kind::TarXz | Kind::Xz => Box::new(lzma_rust2::XzReader::new(input, true)),
-        _ => unreachable!(),
-    };
+        Kind::TarZst | Kind::Zst => Box::new(zstd::stream::read::Decoder::new(input).map_err(|e| format!("Not valid zstd data: {e}"))?),
+        _ => return Err("Not a stream archive".into()),
+    })
+}
+
+fn extract_iso<'a>(archive: &Path, dest: &Path, ctl: &'a Ctl<'a>, sel: Option<&'a Sel>) -> Result<Sink<'a>, String> {
+    let list = crate::iso::read(archive)?;
+    let wanted = |p: &str| sel.is_none_or(|s| s.map(p).is_some());
+    let total = list.iter().filter(|e| wanted(&e.path)).map(|e| e.size).sum();
+    let mut sink = Sink::new(dest, total, ctl)?;
+    sink.sel = sel;
+    for e in &list {
+        if !wanted(&e.path) {
+            continue;
+        }
+        if e.is_dir {
+            sink.dir(&e.path)?;
+        } else {
+            let mut r = crate::iso::EntryReader::new(archive, e).map_err(|err| err.to_string())?;
+            sink.file(&e.path, &mut r, e.mtime)?;
+        }
+    }
+    Ok(sink)
+}
+
+fn extract_stream<'a>(archive: &Path, kind: Kind, dest: &Path, size: u64, ctl: &'a Ctl<'a>, sel: Option<&'a Sel>) -> Result<Sink<'a>, String> {
+    let pos = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let input = CountingReader { inner: BufReader::new(File::open(archive).map_err(|e| e.to_string())?), pos: pos.clone() };
+    let reader = decoder(input, kind)?;
     // Progress for streams: compressed bytes read vs. archive size.
     let progress = |_: u64, _: u64, name: &str| (ctl.progress)(pos.load(Ordering::Relaxed), size, name);
     let ctl2 = Ctl { cancel: ctl.cancel, progress: &progress };
@@ -490,7 +607,8 @@ fn extract_stream<'a>(archive: &Path, kind: Kind, dest: &Path, size: u64, ctl: &
     // and return a fresh one carrying the counters.
     let (written, entries, skipped) = {
         let mut sink = Sink::new(dest, 0, &ctl2)?;
-        if matches!(kind, Kind::Gz | Kind::Bz2 | Kind::Xz) {
+        sink.sel = sel;
+        if matches!(kind, Kind::Gz | Kind::Bz2 | Kind::Xz | Kind::Zst) {
             let mut r = reader;
             let name = base_name(archive);
             sink.file(&name, &mut r, None)?;
@@ -522,6 +640,343 @@ fn extract_stream<'a>(archive: &Path, kind: Kind, dest: &Path, size: u64, ctl: &
     Ok(out)
 }
 
+// ── Input: one file, or the parts of a split archive ───────────────────────
+
+/// The bytes of an archive. For `name.7z.001` / `name.zip.001`, the parts
+/// `.001`, `.002`, … are read as one stream (7-Zip style byte splits).
+pub struct Input {
+    /// (file, start offset in the whole, length)
+    parts: Vec<(File, u64, u64)>,
+    pos: u64,
+    len: u64,
+    /// Part index and file offset the last read left off at (saves a seek).
+    at: Option<(usize, u64)>,
+}
+
+impl Input {
+    pub fn open(path: &Path) -> io::Result<Input> {
+        let mut paths = vec![path.to_path_buf()];
+        let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        if name.ends_with(".001") {
+            let stem = &name[..name.len() - 4];
+            let dir = path.parent().unwrap_or(Path::new(""));
+            for i in 2..=9999 {
+                let p = dir.join(format!("{stem}.{i:03}"));
+                if !p.is_file() {
+                    break;
+                }
+                paths.push(p);
+            }
+        }
+        let mut parts = Vec::with_capacity(paths.len());
+        let mut start = 0;
+        for p in paths {
+            let f = File::open(&p)?;
+            let len = f.metadata()?.len();
+            parts.push((f, start, len));
+            start += len;
+        }
+        Ok(Input { parts, pos: 0, len: start, at: None })
+    }
+}
+
+impl Read for Input {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.len || buf.is_empty() {
+            return Ok(0);
+        }
+        let i = self.parts.partition_point(|(_, start, _)| *start <= self.pos) - 1;
+        let (f, start, len) = &mut self.parts[i];
+        let off = self.pos - *start;
+        if self.at != Some((i, off)) {
+            f.seek(io::SeekFrom::Start(off))?;
+        }
+        let want = buf.len().min((*len - off) as usize);
+        let n = f.read(&mut buf[..want])?;
+        self.pos += n as u64;
+        self.at = Some((i, off + n as u64));
+        Ok(n)
+    }
+}
+
+impl Seek for Input {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        let p = match to {
+            io::SeekFrom::Start(p) => p as i128,
+            io::SeekFrom::End(d) => self.len as i128 + d as i128,
+            io::SeekFrom::Current(d) => self.pos as i128 + d as i128,
+        };
+        if p < 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "seek before start"));
+        }
+        self.pos = p as u64;
+        Ok(self.pos)
+    }
+}
+
+// ── Selection: extract some entries, renamed ────────────────────────────────
+
+/// Picks entries for `extract_sel`: those at or under one of `items`
+/// (normalised inner paths), with `strip` taken off the front and the first
+/// remaining part renamed through `tops` (used to avoid merging into an
+/// existing folder).
+#[derive(Default, Debug, Clone)]
+pub struct Sel {
+    pub items: Vec<String>,
+    /// "" or a folder path ending in '/'.
+    pub strip: String,
+    pub tops: HashMap<String, String>,
+}
+
+impl Sel {
+    pub fn map(&self, raw: &str) -> Option<String> {
+        let n = norm(raw)?;
+        if !self.items.iter().any(|i| n == *i || (n.len() > i.len() && n.starts_with(i.as_str()) && n.as_bytes()[i.len()] == b'/')) {
+            return None;
+        }
+        let rest = n.strip_prefix(self.strip.as_str())?;
+        if rest.is_empty() {
+            return None;
+        }
+        let (top, tail) = match rest.split_once('/') {
+            Some((a, b)) => (a, Some(b)),
+            None => (rest, None),
+        };
+        let top = self.tops.get(top).map(String::as_str).unwrap_or(top);
+        Some(match tail {
+            Some(t) => format!("{top}/{t}"),
+            None => top.to_string(),
+        })
+    }
+}
+
+/// An entry name as a clean inner path: `/`-separated, no `.` parts, no
+/// leading or trailing slash. `None` for names that escape (`..`) or are empty.
+pub fn norm(name: &str) -> Option<String> {
+    let mut out = String::with_capacity(name.len());
+    for part in name.split(['/', '\\']) {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            return None;
+        }
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(part);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+// ── Tree: the listing, as folders ───────────────────────────────────────────
+
+#[derive(Clone, Debug)]
+pub struct Node {
+    /// Inner path, `/`-separated.
+    pub path: String,
+    pub size: u64,
+    /// Modified, ms since the Unix epoch (0 = unknown).
+    pub mtime: i64,
+    pub is_dir: bool,
+}
+
+impl Node {
+    pub fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
+}
+
+pub struct Tree {
+    pub nodes: Vec<Node>,
+    kids: HashMap<String, Vec<usize>>,
+    by_path: HashMap<String, usize>,
+}
+
+impl Tree {
+    fn build(raw: Vec<Node>) -> Tree {
+        let mut nodes: Vec<Node> = Vec::with_capacity(raw.len());
+        let mut by_path: HashMap<String, usize> = HashMap::with_capacity(raw.len());
+        for n in raw {
+            let Some(path) = norm(&n.path) else { continue };
+            // Folders that only appear as part of a longer name.
+            let mut cut = 0;
+            while let Some(i) = path[cut..].find('/') {
+                let dir = &path[..cut + i];
+                if !by_path.contains_key(dir) {
+                    by_path.insert(dir.to_string(), nodes.len());
+                    nodes.push(Node { path: dir.to_string(), size: 0, mtime: 0, is_dir: true });
+                }
+                cut += i + 1;
+            }
+            match by_path.get(&path) {
+                // Listed twice (an explicit folder after an implied one, or a re-added tar entry): the last wins.
+                Some(&i) => nodes[i] = Node { path, ..n },
+                None => {
+                    by_path.insert(path.clone(), nodes.len());
+                    nodes.push(Node { path, ..n });
+                }
+            }
+        }
+        let mut kids: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, n) in nodes.iter().enumerate() {
+            let parent = n.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+            kids.entry(parent.to_string()).or_default().push(i);
+        }
+        Tree { nodes, kids, by_path }
+    }
+
+    pub fn get(&self, path: &str) -> Option<&Node> {
+        self.by_path.get(path).map(|&i| &self.nodes[i])
+    }
+
+    /// The items directly inside `dir` ("" = the top).
+    pub fn children(&self, dir: &str) -> Vec<&Node> {
+        self.kids.get(dir).map(|v| v.iter().map(|&i| &self.nodes[i]).collect()).unwrap_or_default()
+    }
+
+    /// Total size of the files at or under `path`.
+    pub fn size_under(&self, path: &str) -> u64 {
+        let pre = format!("{path}/");
+        self.nodes.iter().filter(|n| !n.is_dir && (n.path == path || n.path.starts_with(&pre))).map(|n| n.size).sum()
+    }
+}
+
+fn dos_ms(dos: u32) -> i64 {
+    let (date, time) = ((dos >> 16) as u16, dos as u16);
+    chrono::NaiveDate::from_ymd_opt(1980 + (date >> 9) as i32, ((date >> 5) & 15) as u32, (date & 31) as u32)
+        .and_then(|d| d.and_hms_opt((time >> 11) as u32, ((time >> 5) & 63) as u32, ((time & 31) * 2) as u32))
+        .and_then(|dt| dt.and_local_timezone(chrono::Local).single())
+        .map(|t| t.timestamp_millis())
+        .unwrap_or(0)
+}
+
+fn st_ms(t: std::time::SystemTime) -> i64 {
+    t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// Every entry, as stored (names not yet normalised).
+fn list_raw(archive: &Path) -> Result<Vec<Node>, String> {
+    let kind = kind_of(archive).ok_or("Not a supported archive")?;
+    let mut out: Vec<Node> = Vec::new();
+    let too_many = || format!("Stopped: more than {} entries (possible archive bomb).", MAX_ENTRIES);
+    match kind {
+        Kind::Zip => {
+            let mut z = open_zip(archive)?;
+            for i in 0..z.len() {
+                let f = z.by_index_raw(i).map_err(|e| e.to_string())?;
+                let name = f.name().map(|n| n.to_string()).unwrap_or_else(|_| String::from_utf8_lossy(f.name_raw()).to_string());
+                let mtime = zip_mtime(&f).map(st_ms).unwrap_or(0);
+                out.push(Node { path: name, size: f.size(), mtime, is_dir: f.is_dir() });
+            }
+        }
+        Kind::SevenZ => {
+            let mut input = BufReader::new(Input::open(archive).map_err(|e| e.to_string())?);
+            let a = sevenz_rust2::Archive::read(&mut input, &sevenz_rust2::Password::empty()).map_err(|e| seven_err(&e.to_string(), None))?;
+            for f in a.files.iter().filter(|f| !f.is_anti_item) {
+                let mtime = if f.has_last_modified_date { st_ms(std::time::SystemTime::from(f.last_modified_date)) } else { 0 };
+                out.push(Node { path: f.name.clone(), size: f.size, mtime, is_dir: f.is_directory });
+            }
+        }
+        Kind::Rar => {
+            let it = unrar::Archive::new(archive).as_first_part().open_for_listing().map_err(|e| format!("RAR: {}", e))?;
+            for e in it {
+                let e = e.map_err(|e| format!("RAR: {}", e))?;
+                out.push(Node { path: e.filename.to_string_lossy().to_string(), size: e.unpacked_size, mtime: dos_ms(e.file_time), is_dir: e.is_directory() });
+                if out.len() as u64 > MAX_ENTRIES {
+                    return Err(too_many());
+                }
+            }
+        }
+        Kind::Iso => {
+            for e in crate::iso::read(archive)? {
+                out.push(Node { path: e.path, size: e.size, mtime: e.mtime.map(st_ms).unwrap_or(0), is_dir: e.is_dir });
+            }
+        }
+        Kind::Gz | Kind::Bz2 | Kind::Xz | Kind::Zst => {
+            let mtime = fs::metadata(archive).and_then(|m| m.modified()).map(st_ms).unwrap_or(0);
+            out.push(Node { path: base_name(archive), size: 0, mtime, is_dir: false });
+        }
+        _ => {
+            let input = BufReader::new(File::open(archive).map_err(|e| e.to_string())?);
+            let mut t = tar::Archive::new(decoder(input, kind)?);
+            for e in t.entries().map_err(|e| format!("Not a valid TAR: {}", e))? {
+                let e = e.map_err(|e| format!("TAR: {}", e))?;
+                let et = e.header().entry_type();
+                if !(et.is_dir() || et.is_file() || et == tar::EntryType::Continuous) {
+                    continue; // links and devices are never extracted, so not listed
+                }
+                let mtime = e.header().mtime().map(|s| s as i64 * 1000).unwrap_or(0);
+                out.push(Node { path: String::from_utf8_lossy(&e.path_bytes()).to_string(), size: e.header().size().unwrap_or(0), mtime, is_dir: et.is_dir() });
+                if out.len() as u64 > MAX_ENTRIES {
+                    return Err(too_many());
+                }
+            }
+        }
+    }
+    if out.len() as u64 > MAX_ENTRIES {
+        return Err(too_many());
+    }
+    Ok(out)
+}
+
+type Cached = (PathBuf, u64, Option<std::time::SystemTime>, Arc<Tree>);
+static TREES: Mutex<Vec<Cached>> = Mutex::new(Vec::new());
+const CACHED_TREES: usize = 6;
+
+/// The archive's listing, cached while its size and time stay the same.
+pub fn tree(archive: &Path) -> Result<Arc<Tree>, String> {
+    let md = fs::metadata(archive).map_err(|e| crate::fsops::friendly(e, archive))?;
+    let (len, mtime) = (md.len(), md.modified().ok());
+    {
+        let mut c = TREES.lock();
+        if let Some(i) = c.iter().position(|(p, l, m, _)| p == archive && *l == len && *m == mtime) {
+            let hit = c.remove(i);
+            let t = hit.3.clone();
+            c.insert(0, hit);
+            return Ok(t);
+        }
+    }
+    let raw = list_raw(archive).map_err(|e| {
+        if e == NEED_PASSWORD || e.to_lowercase().contains("password") { "This archive's file names are password-protected. Extract it to enter the password.".into() } else { e }
+    })?;
+    let t = Arc::new(Tree::build(raw));
+    let mut c = TREES.lock();
+    c.retain(|(p, ..)| p != archive);
+    c.insert(0, (archive.to_path_buf(), len, mtime, t.clone()));
+    c.truncate(CACHED_TREES);
+    Ok(t)
+}
+
+/// `C:\a\b.zip\x\y` → (`C:\a\b.zip`, "x/y"); `C:\a\b.zip` → (`C:\a\b.zip`, "").
+/// `None` when no archive file is on the path (a real folder is found first).
+pub fn split(path: &Path) -> Option<(PathBuf, String)> {
+    let mut cur = path.to_path_buf();
+    let mut rest: Vec<String> = Vec::new();
+    loop {
+        match fs::metadata(&cur) {
+            Ok(m) if m.is_file() => {
+                kind_of(&cur)?;
+                rest.reverse();
+                return Some((cur, rest.join("/")));
+            }
+            Ok(_) => return None,
+            Err(_) => {}
+        }
+        rest.push(cur.file_name()?.to_string_lossy().to_string());
+        cur = cur.parent()?.to_path_buf();
+    }
+}
+
+/// The OS path of an inner item: the archive path, then the inner parts.
+pub fn join(archive: &Path, inner: &str) -> PathBuf {
+    let mut p = archive.to_path_buf();
+    for part in inner.split('/').filter(|s| !s.is_empty()) {
+        p.push(part);
+    }
+    p
+}
+
 // ── List (viewer) ───────────────────────────────────────────────────────────
 
 #[derive(Serialize, Debug)]
@@ -538,82 +993,86 @@ pub struct Listing {
 }
 
 pub fn list(archive: &Path) -> Result<Listing, String> {
-    list_inner(archive).map_err(|e| {
-        if e == NEED_PASSWORD || e.to_lowercase().contains("password") { "This archive's file names are password-protected. Extract it to enter the password.".into() } else { e }
-    })
+    let t = tree(archive)?;
+    let entries = t.nodes.iter().take(LIST_LIMIT).map(|n| ArchiveEntry { name: n.path.clone(), size: n.size, is_dir: n.is_dir }).collect();
+    Ok(Listing { entries, truncated: t.nodes.len() > LIST_LIMIT })
 }
 
-fn list_inner(archive: &Path) -> Result<Listing, String> {
-    let kind = kind_of(archive).ok_or("Not a supported archive")?;
-    let mut entries = Vec::new();
-    let mut truncated = false;
-    let mut push = |name: String, size: u64, is_dir: bool| -> bool {
-        if entries.len() >= LIST_LIMIT {
-            truncated = true;
-            return false;
-        }
-        entries.push(ArchiveEntry { name, size, is_dir });
-        true
-    };
-    match kind {
-        Kind::Zip => {
-            let mut z = zip::ZipArchive::new(BufReader::new(File::open(archive).map_err(|e| e.to_string())?)).map_err(|e| format!("Not a valid ZIP: {}", e))?;
-            for i in 0..z.len() {
-                let f = z.by_index_raw(i).map_err(|e| e.to_string())?;
-                let name = f.name().map(|n| n.to_string()).unwrap_or_else(|_| String::from_utf8_lossy(f.name_raw()).to_string());
-                if !push(name, f.size(), f.is_dir()) {
-                    break;
-                }
-            }
-        }
-        Kind::SevenZ => {
-            let a = sevenz_rust2::Archive::open(archive).map_err(|e| seven_err(&e.to_string(), None))?;
-            for f in &a.files {
-                if !push(f.name.clone(), f.size, f.is_directory) {
-                    break;
-                }
-            }
-        }
-        Kind::Rar => {
-            let it = unrar::Archive::new(archive).as_first_part().open_for_listing().map_err(|e| format!("RAR: {}", e))?;
-            for e in it {
-                let e = e.map_err(|e| format!("RAR: {}", e))?;
-                if !push(e.filename.to_string_lossy().to_string(), e.unpacked_size, e.is_directory()) {
-                    break;
-                }
-            }
-        }
-        Kind::Gz | Kind::Bz2 | Kind::Xz => {
-            push(base_name(archive), 0, false);
-        }
-        _ => {
-            let input = BufReader::new(File::open(archive).map_err(|e| e.to_string())?);
-            let reader: Box<dyn Read> = match kind {
-                Kind::Tar => Box::new(input),
-                Kind::TarGz => Box::new(flate2::read::MultiGzDecoder::new(input)),
-                Kind::TarBz2 => Box::new(bzip2::read::MultiBzDecoder::new(input)),
-                _ => Box::new(lzma_rust2::XzReader::new(input, true)),
-            };
-            let mut t = tar::Archive::new(reader);
-            for e in t.entries().map_err(|e| format!("Not a valid TAR: {}", e))? {
-                let e = e.map_err(|e| format!("TAR: {}", e))?;
-                let name = String::from_utf8_lossy(&e.path_bytes()).to_string();
-                let dir = e.header().entry_type().is_dir();
-                if !push(name, e.header().size().unwrap_or(0), dir) {
-                    break;
-                }
-            }
-        }
+// ── Temporary copies (Open, Preview, drag out) ──────────────────────────────
+
+pub fn temp_root() -> PathBuf {
+    crate::indexer::data_dir().join("tmp").join("arc")
+}
+
+/// Extract one item (file or folder) to P6's temporary folder and return its
+/// path there. Reused while the archive is unchanged. `max` caps its size.
+pub fn to_temp(archive: &Path, inner: &str, max: u64, ctl: &Ctl) -> Result<PathBuf, String> {
+    let t = tree(archive)?;
+    let node = t.get(inner).ok_or("This item is no longer in the archive.")?;
+    let size = if node.is_dir { t.size_under(inner) } else { node.size };
+    if size > max {
+        return Err(format!("Too large to open from inside the archive ({} MB). Extract it first.", size / (1024 * 1024)));
     }
-    Ok(Listing { entries, truncated })
+    let md = fs::metadata(archive).map_err(|e| e.to_string())?;
+    let key = format!("{}|{}|{:?}", archive.display(), md.len(), md.modified().ok());
+    let base = temp_root().join(format!("{:08x}", crc32fast::hash(key.as_bytes())));
+    let rel = safe_rel(inner).ok_or("This item's name can't be used on this system.")?;
+    let target = base.join(&rel);
+    if target.exists() {
+        return Ok(target);
+    }
+    // Extract into a fresh folder first, so a cancelled or failed copy is never reused.
+    let stage = base.join(format!(".part-{}", std::process::id() as u128 * 1_000_000 + Instant::now().elapsed().as_nanos() % 1_000_000));
+    let sel = Sel { items: vec![inner.to_string()], ..Default::default() };
+    let res = extract_sel(archive, &stage, ctl, None, Some(&sel))
+        .map_err(|e| if e == NEED_PASSWORD || e == BAD_PASSWORD { "This archive is password-protected: use Extract to enter the password.".to_string() } else { e });
+    let out = res.and_then(|_| {
+        let got = stage.join(&rel);
+        if !got.exists() {
+            return Err("This item could not be read from the archive.".into());
+        }
+        fs::create_dir_all(target.parent().unwrap_or(&base)).map_err(|e| e.to_string())?;
+        match fs::rename(&got, &target) {
+            Ok(()) => Ok(target.clone()),
+            Err(_) if target.exists() => Ok(target.clone()), // another request got there first
+            Err(e) => Err(e.to_string()),
+        }
+    });
+    let _ = fs::remove_dir_all(&stage);
+    out
+}
+
+// ── Smart "Extract here" ────────────────────────────────────────────────────
+
+/// Where "Extract here" puts things (A13.5).
+#[derive(Debug, PartialEq)]
+pub enum Smart {
+    /// Everything is inside this one top-level folder: extract it as itself.
+    OneFolder(String),
+    /// A single file: extract it next to the archive.
+    OneFile,
+    /// Several items: make a folder named after the archive.
+    NewFolder,
+}
+
+pub fn smart_plan(archive: &Path) -> Smart {
+    let Ok(t) = tree(archive) else { return Smart::NewFolder };
+    let top = t.children("");
+    match top.as_slice() {
+        [one] if one.is_dir => Smart::OneFolder(one.path.clone()),
+        [one] if !one.is_dir => Smart::OneFile,
+        _ => Smart::NewFolder,
+    }
 }
 
 // ── Compress ────────────────────────────────────────────────────────────────
 
-/// Create a ZIP at `out` from `paths` (files and folders). Names inside the
-/// ZIP are relative to each item's parent folder.
-pub fn compress_zip(paths: &[PathBuf], out: &Path, ctl: &Ctl) -> Result<u64, String> {
-    use zip::write::SimpleFileOptions;
+/// Files and folders to pack: (path on disk, name inside, is folder), and the
+/// total bytes. Names are relative to each item's parent folder, `/`-separated.
+/// (path on disk, name inside, is folder).
+type Packed = Vec<(PathBuf, String, bool)>;
+
+fn collect(paths: &[PathBuf], under: &str) -> Result<(Packed, u64), String> {
     let mut files: Vec<(PathBuf, String, bool)> = Vec::new();
     let mut total = 0u64;
     for p in paths {
@@ -624,60 +1083,273 @@ pub fn compress_zip(paths: &[PathBuf], out: &Path, ctl: &Ctl) -> Result<u64, Str
                 continue;
             }
             let rel = e.path().strip_prefix(base).map_err(|e| e.to_string())?;
-            let name = rel.to_string_lossy().replace('\\', "/");
+            let name = format!("{under}{}", rel.to_string_lossy().replace('\\', "/"));
             let is_dir = e.file_type().is_dir();
             if !is_dir {
                 total += e.metadata().map(|m| m.len()).unwrap_or(0);
             }
             files.push((e.path().to_path_buf(), name, is_dir));
+            if files.len() as u64 > MAX_ENTRIES {
+                return Err(format!("More than {} items.", MAX_ENTRIES));
+            }
         }
     }
+    Ok((files, total))
+}
+
+/// Reads a source file, reporting progress and stopping on Cancel.
+struct Feed<'c, 'a, R> {
+    inner: R,
+    ctl: &'c Ctl<'a>,
+    done: &'c mut u64,
+    total: u64,
+    name: &'c str,
+    last: &'c mut Instant,
+}
+
+impl<R: Read> Read for Feed<'_, '_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.ctl.cancelled() {
+            return Err(io::Error::other(CANCELLED));
+        }
+        let n = self.inner.read(buf)?;
+        *self.done += n as u64;
+        if self.last.elapsed() >= Duration::from_millis(120) {
+            *self.last = Instant::now();
+            (self.ctl.progress)(*self.done, self.total, self.name);
+        }
+        Ok(n)
+    }
+}
+
+fn zip_time(path: &Path) -> Option<zip::DateTime> {
+    use chrono::{Datelike, Timelike};
+    let t = fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let dt: chrono::DateTime<chrono::Local> = t.into();
+    zip::DateTime::from_date_and_time(dt.year().clamp(1980, 2107) as u16, dt.month() as u8, dt.day() as u8, dt.hour() as u8, dt.minute() as u8, dt.second() as u8).ok()
+}
+
+/// Write `files` into an open ZIP writer.
+fn zip_add<W: Write + Seek>(z: &mut zip::ZipWriter<W>, files: &[(PathBuf, String, bool)], total: u64, ctl: &Ctl) -> Result<u64, String> {
+    use zip::write::SimpleFileOptions;
+    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(total > u32::MAX as u64);
+    let mut done = 0u64;
+    let mut last = Instant::now();
+    for (path, name, is_dir) in files {
+        if ctl.cancelled() {
+            return Err(CANCELLED.into());
+        }
+        if *is_dir {
+            z.add_directory(name.as_str(), opts).map_err(|e| e.to_string())?;
+            continue;
+        }
+        let o = match zip_time(path) {
+            Some(t) => opts.last_modified_time(t),
+            None => opts,
+        };
+        z.start_file(name.as_str(), o).map_err(|e| e.to_string())?;
+        let f = File::open(path).map_err(|e| format!("{}: {}", path.display(), e))?;
+        let mut feed = Feed { inner: f, ctl, done: &mut done, total, name, last: &mut last };
+        io::copy(&mut feed, z).map_err(|e| if ctl.cancelled() { CANCELLED.into() } else { format!("{}: {}", path.display(), e) })?;
+    }
+    Ok(done)
+}
+
+/// Create a ZIP at `out` from `paths` (files and folders). Names inside the
+/// ZIP are relative to each item's parent folder.
+pub fn compress_zip(paths: &[PathBuf], out: &Path, ctl: &Ctl) -> Result<u64, String> {
+    let (files, total) = collect(paths, "")?;
     let file = File::create_new(out).map_err(|e| format!("{}: {}", out.display(), e))?;
     let result = (|| -> Result<u64, String> {
         let mut z = zip::ZipWriter::new(io::BufWriter::new(file));
-        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(total > u32::MAX as u64);
-        let mut done = 0u64;
-        let mut last = Instant::now();
-        let mut buf = vec![0u8; 256 * 1024];
-        for (path, name, is_dir) in &files {
-            if ctl.cancel.load(Ordering::Relaxed) {
-                return Err(CANCELLED.into());
-            }
-            if *is_dir {
-                z.add_directory(name.as_str(), opts).map_err(|e| e.to_string())?;
-                continue;
-            }
-            let mut opts_f = opts;
-            if let Ok(t) = fs::metadata(path).and_then(|m| m.modified()) {
-                use chrono::{Datelike, Timelike};
-                let dt: chrono::DateTime<chrono::Local> = t.into();
-                if let Ok(zdt) =
-                    zip::DateTime::from_date_and_time(dt.year().clamp(1980, 2107) as u16, dt.month() as u8, dt.day() as u8, dt.hour() as u8, dt.minute() as u8, dt.second() as u8)
-                {
-                    opts_f = opts_f.last_modified_time(zdt);
-                }
-            }
-            z.start_file(name.as_str(), opts_f).map_err(|e| e.to_string())?;
-            let mut f = File::open(path).map_err(|e| format!("{}: {}", path.display(), e))?;
-            loop {
-                let n = f.read(&mut buf).map_err(|e| e.to_string())?;
-                if n == 0 {
-                    break;
-                }
-                z.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-                done += n as u64;
-                if ctl.cancel.load(Ordering::Relaxed) {
-                    return Err(CANCELLED.into());
-                }
-                if last.elapsed() >= Duration::from_millis(120) {
-                    last = Instant::now();
-                    (ctl.progress)(done, total, name);
-                }
-            }
-        }
+        let done = zip_add(&mut z, &files, total, ctl)?;
         z.finish().map_err(|e| e.to_string())?.flush().map_err(|e| e.to_string())?;
         (ctl.progress)(total, total, "");
         Ok(done)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(out);
+    }
+    result
+}
+
+/// Create a 7z (LZMA2) at `out` from `paths`.
+pub fn compress_7z(paths: &[PathBuf], out: &Path, ctl: &Ctl) -> Result<u64, String> {
+    let (files, total) = collect(paths, "")?;
+    let file = File::create_new(out).map_err(|e| format!("{}: {}", out.display(), e))?;
+    let result = (|| -> Result<u64, String> {
+        let mut w = sevenz_rust2::ArchiveWriter::new(io::BufWriter::new(file)).map_err(|e| e.to_string())?;
+        let mut done = 0u64;
+        let mut last = Instant::now();
+        for (path, name, is_dir) in &files {
+            if ctl.cancelled() {
+                return Err(CANCELLED.into());
+            }
+            let entry = sevenz_rust2::ArchiveEntry::from_path(path, name.clone());
+            if *is_dir {
+                w.push_archive_entry::<File>(entry, None).map_err(|e| e.to_string())?;
+                continue;
+            }
+            let f = File::open(path).map_err(|e| format!("{}: {}", path.display(), e))?;
+            let feed = Feed { inner: f, ctl, done: &mut done, total, name, last: &mut last };
+            w.push_archive_entry(entry, Some(feed)).map_err(|e| if ctl.cancelled() { CANCELLED.into() } else { e.to_string() })?;
+        }
+        w.finish().map_err(|e| e.to_string())?.flush().map_err(|e| e.to_string())?;
+        (ctl.progress)(total, total, "");
+        Ok(done)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(out);
+    }
+    result
+}
+
+/// Create a .tar.zst at `out` from `paths` (zstd level 3).
+pub fn compress_tar_zst(paths: &[PathBuf], out: &Path, ctl: &Ctl) -> Result<u64, String> {
+    let (files, total) = collect(paths, "")?;
+    let file = File::create_new(out).map_err(|e| format!("{}: {}", out.display(), e))?;
+    let result = (|| -> Result<u64, String> {
+        let enc = zstd::stream::write::Encoder::new(io::BufWriter::new(file), 3).map_err(|e| e.to_string())?;
+        let mut t = tar::Builder::new(enc);
+        t.follow_symlinks(false);
+        let mut done = 0u64;
+        let mut last = Instant::now();
+        for (path, name, is_dir) in &files {
+            if ctl.cancelled() {
+                return Err(CANCELLED.into());
+            }
+            let md = fs::metadata(path).map_err(|e| format!("{}: {}", path.display(), e))?;
+            let mut h = tar::Header::new_gnu();
+            h.set_metadata(&md);
+            if *is_dir {
+                h.set_size(0);
+                t.append_data(&mut h, format!("{name}/"), io::empty()).map_err(|e| e.to_string())?;
+                continue;
+            }
+            let f = File::open(path).map_err(|e| format!("{}: {}", path.display(), e))?;
+            let feed = Feed { inner: f, ctl, done: &mut done, total, name, last: &mut last };
+            t.append_data(&mut h, name, feed).map_err(|e| if ctl.cancelled() { CANCELLED.into() } else { format!("{}: {}", path.display(), e) })?;
+        }
+        let enc = t.into_inner().map_err(|e| e.to_string())?;
+        enc.finish().map_err(|e| e.to_string())?.flush().map_err(|e| e.to_string())?;
+        (ctl.progress)(total, total, "");
+        Ok(done)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(out);
+    }
+    result
+}
+
+// ── Change a ZIP (A13.3) ────────────────────────────────────────────────────
+
+/// What to change in a ZIP. Paths are normalised inner paths.
+#[derive(Default, Debug)]
+pub struct ZipEdit {
+    /// Items to remove (folders with everything under them).
+    pub delete: Vec<String>,
+    /// Rename one item (a folder renames everything under it).
+    pub rename: Option<(String, String)>,
+    /// Files and folders on disk to add into this inner folder ("" = top).
+    pub add: Vec<PathBuf>,
+    pub add_into: String,
+}
+
+fn under(name: &str, item: &str) -> bool {
+    let n = name.trim_end_matches('/');
+    n == item || (n.len() > item.len() && n.starts_with(item) && n.as_bytes()[item.len()] == b'/')
+}
+
+/// A valid single name for an item inside an archive.
+pub fn check_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
+        return Err("That name can't be used.".into());
+    }
+    Ok(())
+}
+
+/// Write the changed ZIP to `out` (a new file next to the archive). Entries
+/// are copied without recompressing. Added items whose names are taken get
+/// "name (2)". Password-protected ZIPs are refused.
+pub fn zip_edit(archive: &Path, edit: &ZipEdit, out: &Path, ctl: &Ctl) -> Result<(), String> {
+    if kind_of(archive) != Some(Kind::Zip) || archive.to_string_lossy().ends_with(".001") {
+        return Err("Only ZIP archives can be changed. Extract this one to change it.".into());
+    }
+    let mut z = open_zip(archive)?;
+    let mut names: Vec<String> = Vec::with_capacity(z.len());
+    for i in 0..z.len() {
+        let f = z.by_index_raw(i).map_err(|e| e.to_string())?;
+        if f.encrypted() {
+            return Err("This ZIP is password-protected, so P6 can't change it.".into());
+        }
+        names.push(f.name().map(|n| n.to_string()).map_err(|_| "This ZIP has names P6 can't read, so it can't change it.".to_string())?);
+    }
+    let taken: Vec<String> = names.iter().filter_map(|n| norm(n)).collect();
+    let tree_has = |p: &str| taken.iter().any(|n| under(n, p));
+    if let Some((from, to)) = &edit.rename {
+        let leaf = to.rsplit('/').next().unwrap_or(to);
+        check_name(leaf)?;
+        if tree_has(to) {
+            return Err(format!("\"{leaf}\" already exists here."));
+        }
+        if !tree_has(from) {
+            return Err("This item is no longer in the archive.".into());
+        }
+    }
+    // Added items keep their names unless taken: then "name (2)".
+    let prefix = if edit.add_into.is_empty() { String::new() } else { format!("{}/", edit.add_into) };
+    let mut renamed_adds = Vec::new();
+    for src in &edit.add {
+        let name = src.file_name().map(|s| s.to_string_lossy().to_string()).ok_or("Bad source path")?;
+        let mut pick = name.clone();
+        let (stem, ext) = match name.rfind('.') {
+            Some(i) if i > 0 && src.is_file() => (name[..i].to_string(), name[i..].to_string()),
+            _ => (name.clone(), String::new()),
+        };
+        let mut k = 2;
+        while tree_has(&format!("{prefix}{pick}")) {
+            pick = format!("{stem} ({k}){ext}");
+            k += 1;
+        }
+        renamed_adds.push((src.clone(), pick));
+    }
+    let file = File::create_new(out).map_err(|e| format!("{}: {}", out.display(), e))?;
+    let result = (|| -> Result<(), String> {
+        let mut w = zip::ZipWriter::new(io::BufWriter::new(file));
+        for (i, name) in names.iter().enumerate() {
+            if ctl.cancelled() {
+                return Err(CANCELLED.into());
+            }
+            let n = norm(name).unwrap_or_default();
+            if edit.delete.iter().any(|d| under(&n, d)) {
+                continue;
+            }
+            let f = z.by_index_raw(i).map_err(|e| e.to_string())?;
+            match &edit.rename {
+                Some((from, to)) if under(&n, from) => {
+                    let new = format!("{to}{}{}", &n[from.len()..], if f.is_dir() { "/" } else { "" });
+                    w.raw_copy_file_rename(f, new).map_err(|e| e.to_string())?;
+                }
+                _ => w.raw_copy_file(f).map_err(|e| e.to_string())?,
+            }
+        }
+        // Added items: each under its (possibly changed) name.
+        let mut files = Vec::new();
+        let mut total = 0;
+        for (src, pick) in &renamed_adds {
+            let (mut f, t) = collect(std::slice::from_ref(src), &prefix)?;
+            let old = format!("{prefix}{}", src.file_name().unwrap_or_default().to_string_lossy());
+            for item in f.iter_mut() {
+                if let Some(rest) = item.1.strip_prefix(&old).filter(|r| r.is_empty() || r.starts_with('/')) {
+                    item.1 = format!("{prefix}{pick}{rest}");
+                }
+            }
+            files.extend(f);
+            total += t;
+        }
+        zip_add(&mut w, &files, total, ctl)?;
+        w.finish().map_err(|e| e.to_string())?.flush().map_err(|e| e.to_string())?;
+        Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(out);
@@ -847,6 +1519,163 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    fn names(t: &Tree, dir: &str) -> Vec<String> {
+        let mut v: Vec<String> = t.children(dir).iter().map(|n| format!("{}{}", n.name(), if n.is_dir { "/" } else { "" })).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn tree_folders_selection_and_split_paths() {
+        let d = tmp("tree");
+        let z = d.join("a.zip");
+        // No explicit folder entries, a "./" prefix, backslashes, and an escape that must vanish.
+        make_zip(&z, &[("./docs/one.txt", b"1"), ("docs\\sub\\two.txt", b"22"), ("top.txt", b"333"), ("../evil.txt", b"x")]);
+        let t = tree(&z).unwrap();
+        assert_eq!(names(&t, ""), vec!["docs/", "top.txt"]);
+        assert_eq!(names(&t, "docs"), vec!["one.txt", "sub/"]);
+        assert_eq!(t.size_under("docs"), 3);
+        // Paths inside the archive split at the archive file.
+        assert_eq!(split(&z.join("docs").join("sub")), Some((z.clone(), "docs/sub".into())));
+        assert_eq!(split(&z), Some((z.clone(), String::new())));
+        assert_eq!(split(&d), None);
+        // Copy out "docs/sub" into a folder that already has "sub": it becomes "sub (2)".
+        let out = d.join("out");
+        fs::create_dir_all(out.join("sub")).unwrap();
+        let sel = Sel { items: vec!["docs/sub".into()], strip: "docs/".into(), tops: [("sub".to_string(), "sub (2)".to_string())].into() };
+        ctl_run(|c| extract_sel(&z, &out, c, None, Some(&sel))).unwrap();
+        assert_eq!(fs::read_to_string(out.join("sub (2)").join("two.txt")).unwrap(), "22");
+        assert!(!out.join("one.txt").exists() && !out.join("top.txt").exists());
+        // A temporary copy for Open / Preview.
+        let tmp_copy = ctl_run(|c| to_temp(&z, "docs/one.txt", 1 << 20, c)).unwrap();
+        assert_eq!(fs::read_to_string(&tmp_copy).unwrap(), "1");
+        let _ = fs::remove_dir_all(tmp_copy.parent().unwrap().parent().unwrap());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn smart_extract_plans() {
+        let d = tmp("smart");
+        let one = d.join("one.zip");
+        make_zip(&one, &[("proj/a.txt", b"a"), ("proj/b/c.txt", b"c")]);
+        assert_eq!(smart_plan(&one), Smart::OneFolder("proj".into()));
+        let file = d.join("file.zip");
+        make_zip(&file, &[("only.txt", b"x")]);
+        assert_eq!(smart_plan(&file), Smart::OneFile);
+        let many = d.join("many.zip");
+        make_zip(&many, &[("a.txt", b"a"), ("b.txt", b"b")]);
+        assert_eq!(smart_plan(&many), Smart::NewFolder);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn zip_edit_adds_deletes_and_renames() {
+        let d = tmp("edit");
+        let z = d.join("e.zip");
+        make_zip(&z, &[("keep.txt", b"k"), ("gone/x.txt", b"x"), ("dir/in.txt", b"i")]);
+        let src = d.join("keep.txt");
+        fs::write(&src, "new").unwrap();
+        let edit = ZipEdit { delete: vec!["gone".into()], rename: Some(("dir".into(), "folder".into())), add: vec![src], add_into: String::new() };
+        let out = d.join("e.new.zip");
+        ctl_run(|c| zip_edit(&z, &edit, &out, c)).unwrap();
+        let t = tree(&out).unwrap();
+        assert_eq!(names(&t, ""), vec!["folder/", "keep (2).txt", "keep.txt"]);
+        assert_eq!(names(&t, "folder"), vec!["in.txt"]);
+        // A rename onto a taken name is refused and writes nothing.
+        let bad = ZipEdit { rename: Some(("keep.txt".into(), "dir".into())), ..Default::default() };
+        let out2 = d.join("e2.zip");
+        assert!(ctl_run(|c| zip_edit(&z, &bad, &out2, c)).is_err());
+        assert!(!out2.exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn seven_z_and_tar_zst_roundtrip_and_split_parts() {
+        let d = tmp("formats");
+        let src = d.join("src");
+        fs::create_dir_all(src.join("inner")).unwrap();
+        fs::write(src.join("a.txt"), "alpha").unwrap();
+        fs::write(src.join("inner").join("b.txt"), "beta".repeat(1000)).unwrap();
+        for (name, f) in [("x.7z", compress_7z as fn(&[PathBuf], &Path, &Ctl) -> Result<u64, String>), ("x.tar.zst", compress_tar_zst)] {
+            let out = d.join(name);
+            ctl_run(|c| f(std::slice::from_ref(&src), &out, c)).unwrap();
+            let t = tree(&out).unwrap();
+            assert_eq!(names(&t, "src"), vec!["a.txt", "inner/"], "{name}");
+            let ex = d.join(format!("ex-{name}"));
+            ctl_run(|c| extract(&out, &ex, c, None)).unwrap();
+            assert_eq!(fs::read_to_string(ex.join("src").join("inner").join("b.txt")).unwrap(), "beta".repeat(1000), "{name}");
+        }
+        // Split the 7z into parts: x.7z.001, .002, .003 open as one.
+        let whole = fs::read(d.join("x.7z")).unwrap();
+        let part = whole.len() / 3 + 1;
+        for (i, chunk) in whole.chunks(part).enumerate() {
+            fs::write(d.join(format!("y.7z.{:03}", i + 1)), chunk).unwrap();
+        }
+        let first = d.join("y.7z.001");
+        assert_eq!(kind_of(&first), Some(Kind::SevenZ));
+        assert_eq!(names(&tree(&first).unwrap(), "src"), vec!["a.txt", "inner/"]);
+        let ex = d.join("ex-split");
+        ctl_run(|c| extract(&first, &ex, c, None)).unwrap();
+        assert_eq!(fs::read_to_string(ex.join("src").join("a.txt")).unwrap(), "alpha");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn iso_images_list_and_extract() {
+        let d = tmp("iso");
+        let img = d.join("disc.iso");
+        crate::iso::tests::build(&img);
+        assert_eq!(names(&tree(&img).unwrap(), ""), vec!["DOCS/", "HELLO.TXT"]);
+        let ex = d.join("ex");
+        ctl_run(|c| extract(&img, &ex, c, None)).unwrap();
+        assert_eq!(fs::read_to_string(ex.join("DOCS").join("A.TXT")).unwrap(), "abc");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Exit criterion: a 1 GB archive opens as a folder in under 1 s.
+    /// `P6_BENCH_DIR=<folder> cargo test --lib bench_big_archives -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_big_archives() {
+        use zip::write::SimpleFileOptions;
+        let dir = PathBuf::from(std::env::var("P6_BENCH_DIR").expect("set P6_BENCH_DIR"));
+        fs::create_dir_all(&dir).unwrap();
+        let (files, each) = (10_000usize, 100 * 1024usize);
+        let block: Vec<u8> = (0..each).map(|i| (i * 31 % 251) as u8).collect();
+        let zip_path = dir.join("big-1gb.zip");
+        if !zip_path.exists() {
+            let mut z = zip::ZipWriter::new(io::BufWriter::new(File::create(&zip_path).unwrap()));
+            let o = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            for i in 0..files {
+                z.start_file(format!("set-{:02}/part-{i:05}.bin", i / 500), o).unwrap();
+                z.write_all(&block).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        let sz_path = dir.join("big-1gb.7z");
+        if !sz_path.exists() {
+            let mut w = sevenz_rust2::ArchiveWriter::create(&sz_path).unwrap();
+            w.set_content_methods(vec![sevenz_rust2::EncoderMethod::COPY.into()]);
+            for i in 0..files {
+                let e = sevenz_rust2::ArchiveEntry::new_file(&format!("set-{:02}/part-{i:05}.bin", i / 500));
+                w.push_archive_entry(e, Some(&block[..])).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        for p in [&zip_path, &sz_path] {
+            TREES.lock().clear();
+            let t = Instant::now();
+            let tr = tree(p).unwrap();
+            let ms = t.elapsed().as_millis();
+            println!("{}: {} MB, {} entries, opened in {} ms", p.display(), fs::metadata(p).unwrap().len() / (1 << 20), tr.nodes.len(), ms);
+            assert_eq!(tr.children("").len(), files / 500);
+            assert!(ms < 1000, "{} took {} ms", p.display(), ms);
+            let t = Instant::now();
+            tree(p).unwrap();
+            println!("  again (cached): {} µs", t.elapsed().as_micros());
+        }
+    }
+
     #[test]
     fn kinds_and_base_names() {
         assert_eq!(kind_of(Path::new("A.TAR.GZ")), Some(Kind::TarGz));
@@ -854,6 +1683,14 @@ mod tests {
         assert_eq!(kind_of(Path::new("x.txt")), None);
         assert_eq!(base_name(Path::new("Report.2024.tar.gz")), "Report.2024");
         assert_eq!(base_name(Path::new("a.zip")), "a");
+        assert_eq!(kind_of(Path::new("Comic.CBZ")), Some(Kind::Zip));
+        assert_eq!(kind_of(Path::new("c.cbr")), Some(Kind::Rar));
+        assert_eq!(kind_of(Path::new("b.tar.zst")), Some(Kind::TarZst));
+        assert_eq!(kind_of(Path::new("disc.iso")), Some(Kind::Iso));
+        assert_eq!(kind_of(Path::new("big.zip.001")), Some(Kind::Zip));
+        assert_eq!(kind_of(Path::new("movie.mkv.001")), None);
+        assert_eq!(base_name(Path::new("big.7z.001")), "big");
+        assert_eq!(base_name(Path::new("logs.tar.zst")), "logs");
     }
 
     #[test]

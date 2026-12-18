@@ -1,6 +1,7 @@
 // Values the list shows beyond a plain listing: file metadata for the extra
 // Details columns (A11.4) and folder sizes (A11.5). Both are read in Rust, on
 // demand, and cached here; `metaTick` / `sizeTick` fire when new values arrive.
+import { archiveOf } from './archives';
 import { api, type DirSize, type Entry, type Meta } from './api';
 import { Signal, panes, settings, type PaneId } from './store';
 
@@ -91,6 +92,8 @@ export const stopFolderSizes = (which: PaneId): void => {
 /** Count the size of every subfolder shown in pane `which` (again, if already counted). */
 export const countFolderSizes = (which: PaneId, onlyMissing = false): void => {
   stopFolderSizes(which);
+  // Inside an archive there are no folders on disk to count.
+  if (archiveOf(panes[which].cwd.get())) return;
   const dirs = panes[which].entries.get().filter((e) => e.is_dir && (!onlyMissing || sizes.get(norm(e.path)) === undefined));
   if (!dirs.length) return;
   const id = Math.floor(Math.random() * 2 ** 31);

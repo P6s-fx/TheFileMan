@@ -441,6 +441,16 @@ Why: copying and moving are one blocking call today. There is no progress, no pa
 
 **Exit criteria:** a 1 GB archive opens as a folder in under 1 s; no preview can freeze P6.
 
+**Status (done, 2026-12-18):**
+- Done: archives as folders (`archive.rs` tree + LRU cache, `split` on natural paths such as `C:\a\b.zip\docs`, `list_any`): ZIP, 7z, RAR, tar / tgz / tbz2 / txz / tar.zst, single gz / bz2 / xz / zst, ISO 9660 + Joliet (`iso.rs`), cbz / cbr / cb7 / cbt, split `.zip.001` / `.7z.001`. Open, preview or drag out single items (extracted alone to `tmp/arc`), copy out, Extract to…, "Show the archive in its folder". Setting: Settings → Files → "Open archives as folders". Spec: 02-FEATURES A13.
+- Done: ZIP changes (add by paste or drop, delete, rename) by raw copy into a new file swapped in by rename; the old version is kept for undo (`undo::Kind::Swap`). Other formats are read-only with a clear message.
+- Done: Compress to… ZIP, 7z or tar.zst; Extract smartly (one top folder → that folder; one file → beside the archive; otherwise a new folder).
+- Done: viewer (`preview.rs`, lazy `richview.ts`): syntax colours for about 25 languages, rendered Markdown with a Source toggle, hex view (H), mail, certificates, program version info, fonts. Compare two files (lazy `filediff.ts`, Ctrl+Shift+D): text side by side with word changes and F7 / Shift+F7, pictures side by side or one over the other. Every preview call has a 10 s timeout and size caps.
+- Fixed on the way: after undoing new changes, Ctrl+Y could redo an older undone change from before them (`Op.closed`); fonts could not load in the viewer (CORS header for P6's origin only).
+- Not done (deferred, optional): Windows preview handlers for layout-exact Office; UDF-only ISO images (an error explains it).
+- **Exit criteria, measured** (dev build, this PC): a 977 MB ZIP with 10,020 entries opens as a folder in 51 ms, a 976 MB 7z in 12 ms, about 20 µs when cached. Hostile inputs (deep Markdown, broken mail, certificates and programs, a looping ISO) are refused or capped in unit tests, and every preview runs under the 10 s timeout.
+- **Phase 14 complete (v0.14.0).**
+
 ## Phase 15: Power and developer tools (target v0.15.0)
 **Deliverables**
 - **Git:** status column, branch in the status bar, pull/push/commit from the palette.

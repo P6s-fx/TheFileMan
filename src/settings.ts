@@ -57,7 +57,7 @@ const colorPicker = (key: 'accent' | 'selection', presets: string[]): HTMLElemen
   return wrap;
 };
 
-const toggle = (key: 'showHidden' | 'showExtensions' | 'recentFiles' | 'queueCopies' | 'thumbnails' | 'rememberViews', after?: () => void): HTMLElement => {
+const toggle = (key: 'showHidden' | 'showExtensions' | 'recentFiles' | 'queueCopies' | 'thumbnails' | 'rememberViews' | 'archivesAsFolders', after?: () => void): HTMLElement => {
   const input = h('input', { type: 'checkbox', class: 'switch', role: 'switch' });
   input.checked = settings.get()[key];
   on(input, 'change', () => {
@@ -337,6 +337,7 @@ export const openSettings = (section?: string): void => {
         row('Remember the view of each folder', 'Layout, sort, groups and columns are kept per folder. Off: one view for every folder.', toggle('rememberViews')),
         row('Folder sizes in the list', 'When I ask: View menu → Calculate folder sizes (Ctrl+Shift+B). Always: counted when a folder opens, on this computer\'s drives only (never network folders).', segmented('folderSizes', [['ask', 'When I ask'], ['auto', 'Always']])),
         row('Show thumbnails', 'Pictures, videos and documents show a preview in Tiles, Large icons and Photos. Made on this computer and kept in a small cache.', toggle('thumbnails')),
+        row('Open archives as folders', 'Double-clicking a ZIP, 7z, RAR, TAR, ISO or comic book shows what is inside, like a folder. Off: archives open the way other files do.', toggle('archivesAsFolders')),
         row('Ctrl+Space', 'Peek shows the focused file in a quick preview, like PowerToys Peek (Space does the same). Ctrl+Click still adds or removes items.', segmented('ctrlSpace', [['peek', 'Peek'], ['select', 'Add / remove item']])),
         row('Remember recent files', 'Files you open from P6, for Ctrl+P. Kept only on this computer.', h('div', { class: 'set-inline' }, toggle('recentFiles', () => settings.get().recentFiles || clearRecent()), clearRecentBtn())),
       ),

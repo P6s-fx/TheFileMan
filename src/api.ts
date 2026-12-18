@@ -13,6 +13,58 @@ export interface Entry {
   hidden: boolean;
 }
 
+export interface CodeView {
+  text: string;
+  /** Flat triples: start, length (UTF-16), colour class. */
+  spans: number[];
+  lang: string;
+  truncated: boolean;
+  binary: boolean;
+}
+
+export interface MdNode {
+  t: string;
+  text?: string;
+  href?: string;
+  n?: number;
+  c?: MdNode[];
+}
+
+export interface MailView {
+  subject: string;
+  from: string;
+  to: string;
+  cc: string;
+  date: string;
+  text: string;
+  attachments: { name: string; size: number; mime: string }[];
+}
+
+export interface DetailSection {
+  title: string;
+  rows: [string, string][];
+  warn: string | null;
+}
+
+export interface DiffRow {
+  /** 0 same, 1 removed, 2 added, 3 changed. */
+  k: number;
+  ln?: number;
+  rn?: number;
+  l?: string;
+  r?: string;
+  lw?: number[];
+  rw?: number[];
+}
+
+export interface DiffView {
+  rows: DiffRow[];
+  added: number;
+  removed: number;
+  same: boolean;
+  binary: boolean;
+}
+
 export interface Place {
   name: string;
   path: string;
@@ -274,6 +326,8 @@ export const api = {
   updatesOpen: (url: string) => invoke<void>('updates_open', { url }),
   places: () => invoke<Place[]>('places'),
   listDir: (path: string, showHidden: boolean) => invoke<Entry[]>('list_dir', { path, showHidden }),
+  /** A folder, or a folder inside an archive (`archive` is then the archive file). */
+  listAny: (path: string, showHidden: boolean) => invoke<{ entries: Entry[]; archive: string | null }>('list_any', { path, showHidden }),
   listSubdirs: (path: string, showHidden: boolean) =>
     invoke<Entry[]>('list_subdirs', { path, showHidden }),
   stat: (path: string) => invoke<Entry>('stat', { path }),
@@ -329,14 +383,27 @@ export const api = {
   dragOut: (paths: string[]) => invoke<'copy' | 'move' | 'link' | 'cancelled'>('drag_out', { paths }),
   extract: (path: string, dest: string | null, force = false, password: string | null = null) =>
     invoke<number>('extract', { path, dest, force, password }),
-  compress: (paths: string[], force = false) => invoke<number>('compress', { paths, force }),
+  compress: (paths: string[], force = false, format: 'zip' | '7z' | 'tar.zst' = 'zip') => invoke<number>('compress', { paths, force, format }),
   archiveList: (path: string) => invoke<ArchiveListing>('archive_list', { path }),
+  /** Copy an item inside an archive to P6's temporary folder; its path there. */
+  archiveTemp: (path: string) => invoke<string>('archive_temp', { path }),
+  archiveExtractItems: (paths: string[], dest: string, force = false) => invoke<number>('archive_extract_items', { paths, dest, force }),
+  archiveChange: (op: 'add' | 'delete' | 'rename', paths: string[], dest: string | null = null, name: string | null = null, force = false) =>
+    invoke<number>('archive_change', { op, paths, dest, name, force }),
   jobCancel: (id: number) => invoke<void>('job_cancel', { id }),
   viewOpen: (path: string) => invoke<string>('view_open', { path }),
   viewClose: () => invoke<void>('view_close'),
   viewText: (path: string) => invoke<TextView>('view_text', { path }),
   viewSheets: (path: string) => invoke<Sheet[]>('view_sheets', { path }),
   viewDoc: (path: string) => invoke<{ pages: string[] }>('view_doc', { path }),
+  viewCode: (path: string) => invoke<CodeView>('view_code', { path }),
+  viewMarkdown: (path: string) => invoke<MdNode>('view_markdown', { path }),
+  viewHex: (path: string, offset: number, len: number) => invoke<{ size: number; offset: number; bytes: number[] }>('view_hex', { path, offset, len }),
+  viewMail: (path: string) => invoke<MailView>('view_mail', { path }),
+  viewDetails: (path: string, kind: 'cert' | 'program' | 'font') => invoke<DetailSection[]>('view_details', { path, kind }),
+  viewCompare: (a: string, b: string) => invoke<DiffView>('view_compare', { a, b }),
+  /** Open a web or mail link from a preview (Rust allows only http(s) and mailto). */
+  openLink: (url: string) => invoke<void>('open_link', { url }),
   indexStatus: () => invoke<IndexStatus>('index_status'),
   indexAddRoot: (path: string) => invoke<void>('index_add_root', { path }),
   indexRemoveRoot: (path: string) => invoke<void>('index_remove_root', { path }),

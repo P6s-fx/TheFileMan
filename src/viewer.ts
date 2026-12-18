@@ -2,7 +2,8 @@
 // Binary formats load from one-time p6view: URLs issued by Rust; text,
 // sheets and documents arrive as data and are rendered with textContent only.
 import { api, errText, type Entry } from './api';
-import { openWith, reveal } from './actions';
+import { openEntry, openWith, reveal } from './actions';
+import { archiveOf, insideArchive } from './archives';
 import { toast } from './dialogs';
 import { extractArchive } from './jobs';
 import { baseName, formatSize, h, on } from './dom';
@@ -18,6 +19,9 @@ let index = 0;
 let isWindows = true;
 let seq = 0;
 let returnFocus: HTMLElement | null = null;
+/** Show the current file as hex instead (the "Hex" button). */
+let hexMode = false;
+const rich = () => import('./richview');
 
 export const viewerOpen = (): boolean => !!panel;
 
@@ -147,14 +151,13 @@ const renderers: Record<string, (e: Entry) => Promise<Node>> = {
       t,
     );
   },
-  async text(e) {
-    const t = await api.viewText(e.path);
-    if (t.binary) return note(`No preview for ${e.ext ? e.ext.toUpperCase() + ' files' : 'this file'}. Use "Open" to view it in its app.`);
-    const pre = h('pre', { class: 'v-text', text: t.text });
-    const wrap = h('div', { class: 'v-scroll' }, pre);
-    if (t.truncated) wrap.append(note('Large file: only the first 5 MB is shown.'));
-    return wrap;
-  },
+  // Text and code: colours and line numbers; binary files fall back to hex (A13.6, A13.9).
+  text: async (e) => (await rich()).code(e),
+  markdown: async (e) => (await rich()).markdown(e),
+  font: async (e) => (await rich()).font(e),
+  mail: async (e) => (await rich()).mail(e),
+  cert: async (e) => (await rich()).details(e, 'cert'),
+  program: async (e) => (await rich()).details(e, 'program'),
 };
 
 const show = async (): Promise<void> => {
@@ -170,9 +173,13 @@ const show = async (): Promise<void> => {
   count.textContent = files.length > 1 ? `${index + 1} / ${files.length}` : '';
   ico.replaceChildren(icon('file', fileKind(e.ext.toLowerCase())));
   body.replaceChildren(note('Loading…'));
+  panel.querySelector('.v-hexbtn')?.setAttribute('aria-pressed', String(hexMode));
   await api.viewClose().catch(() => {}); // revoke the previous file's token
   try {
-    const node = await renderers[kindOf(e)](e);
+    // An item inside an archive is shown from a temporary copy (A13.2).
+    const real = insideArchive(e.path) ? { ...e, path: await api.archiveTemp(e.path) } : e;
+    if (my !== seq) return;
+    const node = hexMode ? await (await rich()).hex(real) : await renderers[kindOf(e)](real);
     if (my === seq) body.replaceChildren(node);
   } catch (err) {
     if (my === seq) body.replaceChildren(note(errText(err)));
@@ -188,6 +195,7 @@ const step = (d: number): void => {
 export const closeViewer = (): void => {
   if (!panel) return;
   seq++;
+  hexMode = false;
   panel.remove();
   panel = null;
   void api.viewClose().catch(() => {});
@@ -207,17 +215,22 @@ export const openViewer = (entry: Entry, siblings: Entry[]): void => {
       return b;
     };
     const openBtn = h('button', { class: 'btn', text: 'Open' });
-    on(openBtn, 'click', () => void api.openPath(files[index].path).catch((e) => toast(errText(e), 'error')));
-    const actions = h('div', { class: 'v-actions' }, openBtn);
+    on(openBtn, 'click', () => void openEntry({ path: files[index].path, is_dir: false }, 'system').catch((e) => toast(errText(e), 'error')));
+    const hexBtn = h('button', { class: 'btn v-hexbtn', text: 'Hex', title: 'Show the bytes (H)', 'aria-pressed': 'false' });
+    on(hexBtn, 'click', () => {
+      hexMode = !hexMode;
+      void show();
+    });
+    const actions = h('div', { class: 'v-actions' }, hexBtn, openBtn);
     if (isWindows) {
       const ow = h('button', { class: 'btn', text: 'Open with…' });
-      on(ow, 'click', () => void openWith(files[index].path));
+      on(ow, 'click', () => void (insideArchive(files[index].path) ? openEntry({ path: files[index].path, is_dir: false }, 'system') : openWith(files[index].path)));
       actions.append(ow);
     }
     actions.append(
       btn('back', 'Previous (←)', () => step(-1)),
       btn('forward', 'Next (→)', () => step(1)),
-      btn('folder', 'Show in Explorer', () => void reveal(files[index].path)),
+      btn('folder', isWindows ? 'Show in Explorer' : 'Show in folder', () => void reveal(archiveOf(files[index].path) ?? files[index].path)),
       btn('close', 'Close (Esc)', closeViewer),
     );
     panel = h(
@@ -231,6 +244,9 @@ export const openViewer = (entry: Entry, siblings: Entry[]): void => {
       if (ev.key === 'Escape' || (ev.key === ' ' && tag !== 'VIDEO' && tag !== 'AUDIO')) {
         ev.preventDefault();
         closeViewer();
+      } else if ((ev.key === 'h' || ev.key === 'H') && !ev.ctrlKey && !ev.altKey && tag !== 'INPUT') {
+        hexMode = !hexMode;
+        void show();
       } else if (ev.key === 'ArrowLeft' && tag !== 'VIDEO' && tag !== 'AUDIO') step(-1);
       else if (ev.key === 'ArrowRight' && tag !== 'VIDEO' && tag !== 'AUDIO') step(1);
       else return;

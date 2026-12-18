@@ -79,12 +79,25 @@ pub fn mime(ext: &str) -> &'static str {
         "webm" => "video/webm",
         "mkv" => "video/x-matroska",
         "ogv" => "video/ogg",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttc" => "font/collection",
         _ => "application/octet-stream",
     }
 }
 
 fn ext_of(p: &Path) -> String {
     p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+/// Fonts are fetched in CORS mode, so they need the app's own origin echoed
+/// back. Only P6's pages are allowed, never `*`.
+fn app_origin(req: &Request<Vec<u8>>) -> Option<String> {
+    let o = req.headers().get(header::ORIGIN)?.to_str().ok()?;
+    let ok = matches!(o, "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost") || (cfg!(debug_assertions) && o == "http://localhost:1420");
+    ok.then(|| o.to_string())
 }
 
 fn plain(status: StatusCode, msg: &str) -> Response<Vec<u8>> {
@@ -130,6 +143,9 @@ pub fn serve(tokens: &Tokens, req: &Request<Vec<u8>>) -> Response<Vec<u8>> {
         .header("X-Content-Type-Options", "nosniff");
     // Nothing served here may run script (an SVG opened directly, for example).
     // PDF is left to the WebView's own viewer, which needs its scripts.
+    if let Some(o) = app_origin(req).filter(|_| ctype.starts_with("font/")) {
+        b = b.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, o).header(header::VARY, "Origin");
+    }
     if ext != "pdf" {
         b = b.header(header::CONTENT_SECURITY_POLICY, "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self'; sandbox");
     }

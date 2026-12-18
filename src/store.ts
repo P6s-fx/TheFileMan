@@ -73,6 +73,8 @@ export interface Settings {
   verify: 'off' | 'quick' | 'full';
   /** Run copies one after another instead of side by side. */
   queueCopies: boolean;
+  /** Double-clicking a ZIP, 7z, ISO… opens it like a folder (A13.1). */
+  archivesAsFolders: boolean;
   /** Pictures, videos and documents show a preview in the large views. */
   thumbnails: boolean;
   /** Typing a letter in the list: jump to the first matching name, or filter. */
@@ -124,6 +126,7 @@ export const DEFAULT_SETTINGS: Settings = {
   clashDefault: 'ask',
   verify: 'off',
   queueCopies: true,
+  archivesAsFolders: true,
   thumbnails: true,
   typing: 'jump',
   dual: false,

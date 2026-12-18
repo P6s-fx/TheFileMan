@@ -10,6 +10,7 @@
 //  - Details: press on a row's icon/name → select and drag; elsewhere → rubber-band
 //  - Tiles / Icons: press on an item → select and drag; empty space → rubber-band
 //  - dragging past the window edge hands the files to the OS (drop into other apps)
+import { insideArchive } from './archives';
 import { isEchoOfKeyboardMenu, markKeyboardMenu } from './menu';
 import { api, errText, type Entry } from './api';
 import { goUp, moveOrCopy, openEntry, refresh, renameTo, ui } from './actions';
@@ -385,7 +386,7 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
     }
     el.setAttribute('aria-selected', String(isSel));
     const kind = e.is_dir ? 'k-folder' : fileKind(e.ext);
-    const thumb = L.mode !== 'details' && !e.is_dir && settings.get().thumbnails && THUMB_RE.test(e.ext);
+    const thumb = L.mode !== 'details' && !e.is_dir && settings.get().thumbnails && THUMB_RE.test(e.ext) && !insideArchive(e.path);
     const key = thumb ? `t:${e.path}:${e.modified}` : `${kind}:${L.mode === 'details' || e.is_dir ? '' : e.ext}`;
     if (el.ico.dataset.key !== key) {
       clear(el.ico);
@@ -619,8 +620,10 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
     endGesture(e, true);
     if (!paths.length) return;
     draggingOut = true;
-    api
-      .dragOut(paths)
+    // Items inside an archive are dragged as copies from P6's temporary folder (A13.2).
+    const ready = insideArchive(paths[0]) ? Promise.all(paths.map((p) => api.archiveTemp(p))) : Promise.resolve(paths);
+    ready
+      .then((real) => api.dragOut(real))
       .then((r) => {
         if (r === 'move') void refresh();
       })

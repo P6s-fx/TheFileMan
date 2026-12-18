@@ -12,6 +12,7 @@ mod extract;
 mod fsops;
 mod hash;
 mod indexer;
+mod iso;
 mod jobs;
 mod lockers;
 mod mcp;
@@ -21,6 +22,7 @@ mod netprobe;
 mod nlq;
 mod ocr;
 mod organise;
+mod preview;
 mod pty;
 mod query;
 mod semantic;
@@ -79,6 +81,66 @@ async fn list_dir(path: String, show_hidden: bool) -> Res<Vec<fsops::Entry>> {
         fsops::list_dir(&path, show_hidden)
     })
     .await
+}
+
+#[derive(serde::Serialize)]
+struct ListAny {
+    entries: Vec<fsops::Entry>,
+    /// The archive file when the folder is inside one (A13.1).
+    archive: Option<String>,
+}
+
+/// A folder's items, or those of a folder inside an archive (`…\a.zip\docs`).
+#[tauri::command]
+async fn list_any(path: String, show_hidden: bool) -> Res<ListAny> {
+    abs(&path)?;
+    blocking(move || {
+        netprobe::check(&path)?;
+        let p = Path::new(&path);
+        if !p.is_dir()
+            && let Some((arc, inner)) = archive::split(p)
+        {
+            let entries = archive_entries(&arc, &inner, show_hidden)?;
+            return Ok(ListAny { entries, archive: Some(fsops::to_string(&arc)) });
+        }
+        Ok(ListAny { entries: fsops::list_dir(&path, show_hidden)?, archive: None })
+    })
+    .await
+}
+
+fn archive_entries(arc: &Path, inner: &str, show_hidden: bool) -> Res<Vec<fsops::Entry>> {
+    let t = archive::tree(arc)?;
+    if !inner.is_empty() && !t.get(inner).is_some_and(|n| n.is_dir) {
+        return Err(format!("\"{}\" is not in {}", inner, fsops::to_string(arc)));
+    }
+    Ok(t.children(inner)
+        .into_iter()
+        .filter_map(|n| {
+            let name = n.name().to_string();
+            // Mac resource-fork clutter is hidden like dot-files.
+            let hidden = name == "__MACOSX" || name == ".DS_Store" || (name.starts_with('.') && !cfg!(windows));
+            if hidden && !show_hidden {
+                return None;
+            }
+            let ext = if n.is_dir { String::new() } else { Path::new(&name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default() };
+            Some(fsops::Entry {
+                path: fsops::to_string(&archive::join(arc, &n.path)),
+                name,
+                is_dir: n.is_dir,
+                size: if n.is_dir { 0 } else { n.size },
+                modified: n.mtime,
+                created: 0,
+                ext,
+                hidden,
+            })
+        })
+        .collect())
+}
+
+/// Split an archive item path, checking it is one.
+fn arc_item(path: &str) -> Res<(std::path::PathBuf, String)> {
+    abs(path)?;
+    archive::split(Path::new(path)).filter(|(_, inner)| !inner.is_empty()).ok_or_else(|| format!("Not an item inside an archive: {path}"))
 }
 
 #[tauri::command]
@@ -451,6 +513,16 @@ fn updates_open(url: String) -> Res<()> {
         return Err("Only downloads from the project's GitHub releases can be opened.".into());
     }
     tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Open a link the user clicked in a Markdown preview: web and mail links only (A13.7).
+#[tauri::command]
+fn open_link(url: String) -> Res<()> {
+    let lower = url.trim().to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")) || url.len() > 4096 || url.chars().any(char::is_control) {
+        return Err("Only web and mail links can be opened from a preview.".into());
+    }
+    tauri_plugin_opener::open_url(url.trim(), None::<&str>).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -891,6 +963,18 @@ fn extract(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, path: String, dest:
     if !src.is_file() {
         return Err(format!("Not found: {}", path));
     }
+    let mut sel: Option<archive::Sel> = None;
+    // Create a new folder now, so two extractions started together never share it.
+    let new_folder = |parent: &Path, name: &str| -> Res<std::path::PathBuf> {
+        let mut d = fsops::unique_path(parent, name);
+        while let Err(e) = std::fs::create_dir(&d) {
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(fsops::friendly(e, &d));
+            }
+            d = fsops::unique_path(parent, name);
+        }
+        Ok(d)
+    };
     let (dest, created) = match dest {
         Some(d) => {
             abs(&d)?;
@@ -901,23 +985,24 @@ fn extract(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, path: String, dest:
             (d, false)
         }
         None => {
+            // "Extract here" never makes a double folder (A13.5).
             let parent = src.parent().ok_or("No parent folder")?;
             fsops::guard_writable(parent, force)?;
-            // Create the folder now, so two extractions started together never share it.
-            let mut d = fsops::unique_path(parent, &archive::base_name(&src));
-            while let Err(e) = std::fs::create_dir(&d) {
-                if e.kind() != std::io::ErrorKind::AlreadyExists {
-                    return Err(fsops::friendly(e, &d));
+            match archive::smart_plan(&src) {
+                archive::Smart::OneFolder(top) => {
+                    let leaf = archive::safe_rel(&top).and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_string())).unwrap_or_else(|| archive::base_name(&src));
+                    sel = Some(archive::Sel { items: vec![top.clone()], strip: format!("{top}/"), ..Default::default() });
+                    (new_folder(parent, &leaf)?, true)
                 }
-                d = fsops::unique_path(parent, &archive::base_name(&src));
+                archive::Smart::OneFile => (parent.to_path_buf(), false),
+                archive::Smart::NewFolder => (new_folder(parent, &archive::base_name(&src))?, true),
             }
-            (d, true)
         }
     };
     fsops::guard_writable(&dest, force)?;
     Ok(jobs.inner().spawn(app, move |cancel, progress| {
         let ctl = archive::Ctl { cancel, progress };
-        match archive::extract(&src, &dest, &ctl, password.as_deref()) {
+        match archive::extract_sel(&src, &dest, &ctl, password.as_deref(), sel.as_ref()) {
             Ok(r) => {
                 let mut msg = format!("Extracted {} items to {}", r.files, fsops::to_string(&dest));
                 if !r.skipped.is_empty() {
@@ -938,20 +1023,172 @@ fn extract(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, path: String, dest:
 
 /// Compress the given items into a new ZIP next to the first one.
 #[tauri::command]
-fn compress(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, paths: Vec<String>, force: bool) -> Res<u32> {
+fn compress(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, paths: Vec<String>, force: bool, format: Option<String>) -> Res<u32> {
+    let format = format.unwrap_or_else(|| "zip".into());
+    if !["zip", "7z", "tar.zst"].contains(&format.as_str()) {
+        return Err("Unknown archive format".into());
+    }
     abs_all(&paths)?;
     let items: Vec<std::path::PathBuf> = paths.iter().map(Into::into).collect();
     let first = &items[0];
     let parent = first.parent().ok_or("No parent folder")?.to_path_buf();
     let stem = if first.is_dir() { first.file_name().map(|s| s.to_string_lossy().to_string()) } else { first.file_stem().map(|s| s.to_string_lossy().to_string()) }
         .unwrap_or_else(|| "Archive".into());
-    let out = fsops::unique_path(&parent, &format!("{}.zip", stem));
+    let out = fsops::unique_path(&parent, &format!("{}.{}", stem, format));
     fsops::guard_writable(&out, force)?;
     Ok(jobs.inner().spawn(app, move |cancel, progress| {
         let ctl = archive::Ctl { cancel, progress };
-        archive::compress_zip(&items, &out, &ctl)?;
+        match format.as_str() {
+            "7z" => archive::compress_7z(&items, &out, &ctl)?,
+            "tar.zst" => archive::compress_tar_zst(&items, &out, &ctl)?,
+            _ => archive::compress_zip(&items, &out, &ctl)?,
+        };
         Ok((format!("Created {}", fsops::to_string(&out)), Some(fsops::to_string(&out))))
     }))
+}
+
+/// Largest item Open / Preview / drag out extracts on its own (A13.2).
+const ARC_TEMP_MAX: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Copy one item out of an archive into P6's temporary folder (for Open,
+/// Preview and drag out); returns its path there.
+#[tauri::command]
+async fn archive_temp(path: String) -> Res<String> {
+    let (arc, inner) = arc_item(&path)?;
+    blocking(move || {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let ctl = archive::Ctl { cancel: &cancel, progress: &|_, _, _| {} };
+        archive::to_temp(&arc, &inner, ARC_TEMP_MAX, &ctl).map(|p| fsops::to_string(&p))
+    })
+    .await
+}
+
+/// Several items of one archive, all from one folder of it: (archive, inner paths, that folder + "/").
+fn arc_items(paths: &[String]) -> Res<(std::path::PathBuf, Vec<String>, String)> {
+    let mut arc0: Option<std::path::PathBuf> = None;
+    let mut inners = Vec::new();
+    for p in paths {
+        let (arc, inner) = arc_item(p)?;
+        if arc0.as_ref().is_some_and(|a| *a != arc) {
+            return Err("These items are in different archives.".into());
+        }
+        arc0 = Some(arc);
+        inners.push(inner);
+    }
+    let arc = arc0.ok_or("Nothing selected")?;
+    let parent = |i: &str| i.rsplit_once('/').map(|(p, _)| format!("{p}/")).unwrap_or_default();
+    let strip = parent(&inners[0]);
+    if inners.iter().any(|i| parent(i) != strip) {
+        return Err("Choose items from one folder of the archive.".into());
+    }
+    Ok((arc, inners, strip))
+}
+
+/// Copy items out of an archive into `dest` (paste or drop into a real folder).
+/// Names already in `dest` get "name (2)"; nothing is merged or overwritten.
+#[tauri::command]
+fn archive_extract_items(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, paths: Vec<String>, dest: String, force: bool) -> Res<u32> {
+    abs(&dest)?;
+    let dest = std::path::PathBuf::from(dest);
+    if !dest.is_dir() {
+        return Err(format!("Not a folder: {}", dest.display()));
+    }
+    fsops::guard_writable(&dest, force)?;
+    let (arc, items, strip) = arc_items(&paths)?;
+    let mut tops = std::collections::HashMap::new();
+    for i in &items {
+        let leaf = i.rsplit('/').next().unwrap_or(i).to_string();
+        let to = archive::safe_rel(&leaf).ok_or_else(|| format!("\"{leaf}\" can't be used as a name here."))?;
+        if dest.join(&to).exists() {
+            let free = fsops::unique_path(&dest, &to.to_string_lossy());
+            tops.insert(leaf, free.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
+        }
+    }
+    let n = items.len();
+    let sel = archive::Sel { items, strip, tops };
+    Ok(jobs.inner().spawn(app, move |cancel, progress| {
+        let ctl = archive::Ctl { cancel, progress };
+        archive::extract_sel(&arc, &dest, &ctl, None, Some(&sel))
+            .map_err(|e| if e == archive::NEED_PASSWORD { "This archive is password-protected: use Extract to enter the password.".into() } else { e })?;
+        Ok((
+            format!("Copied {} {} out of {}", n, if n == 1 { "item" } else { "items" }, fsops::to_string(arc.file_name().map(Path::new).unwrap_or(&arc))),
+            Some(fsops::to_string(&dest)),
+        ))
+    }))
+}
+
+/// Change a ZIP (A13.3): `op` is "add" (`paths` = files on disk, `dest` = the
+/// archive folder to add into), "delete" (`paths` = items inside) or
+/// "rename" (`paths[0]` = the item, `name` = its new name). The old archive is
+/// kept for Ctrl+Z.
+#[tauri::command]
+fn archive_change(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, op: String, paths: Vec<String>, dest: Option<String>, name: Option<String>, force: bool) -> Res<u32> {
+    let mut edit = archive::ZipEdit::default();
+    let (arc, label) = match op.as_str() {
+        "add" => {
+            abs_all(&paths)?;
+            let d = dest.ok_or("No destination")?;
+            abs(&d)?;
+            let (arc, into) = archive::split(Path::new(&d)).ok_or("Not inside an archive")?;
+            edit.add = paths.iter().map(Into::into).collect();
+            edit.add_into = into;
+            (arc, format!("Added {} {} to an archive", paths.len(), if paths.len() == 1 { "item" } else { "items" }))
+        }
+        "delete" => {
+            let (arc, items, _) = arc_items(&paths)?;
+            edit.delete = items;
+            (arc, format!("Removed {} {} from an archive", paths.len(), if paths.len() == 1 { "item" } else { "items" }))
+        }
+        "rename" => {
+            let (arc, inner) = arc_item(paths.first().ok_or("Nothing selected")?)?;
+            let new = name.ok_or("No name")?;
+            archive::check_name(&new)?;
+            let to = match inner.rsplit_once('/') {
+                Some((p, _)) => format!("{p}/{new}"),
+                None => new.clone(),
+            };
+            edit.rename = Some((inner, to));
+            (arc, format!("Renamed an item in an archive to \"{new}\""))
+        }
+        _ => return Err("Unknown change".into()),
+    };
+    fsops::guard_writable(&arc, force)?;
+    let file = arc.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let label = format!("{label} ({file})");
+    Ok(jobs.inner().spawn(app, move |cancel, progress| {
+        let ctl = archive::Ctl { cancel, progress };
+        let stamp = chrono::Utc::now().timestamp_millis();
+        let out = arc.with_file_name(format!(".{file}.p6new-{stamp}"));
+        archive::zip_edit(&arc, &edit, &out, &ctl)?;
+        swap_in(&arc, &out, &file, stamp, label.clone())?;
+        Ok((label, Some(fsops::to_string(&arc))))
+    }))
+}
+
+/// Put `new` where `arc` is, keeping the old version for undo.
+fn swap_in(arc: &Path, new: &Path, file: &str, stamp: i64, label: String) -> Res<()> {
+    let aside = arc.with_file_name(format!(".{file}.p6old-{stamp}"));
+    if let Err(e) = std::fs::rename(arc, &aside) {
+        let _ = std::fs::remove_file(new);
+        return Err(fsops::friendly(e, arc));
+    }
+    if let Err(e) = std::fs::rename(new, arc) {
+        let _ = std::fs::rename(&aside, arc);
+        let _ = std::fs::remove_file(new);
+        return Err(fsops::friendly(e, arc));
+    }
+    let kept_dir = undo::kept_dir();
+    let kept = kept_dir.join(format!("{stamp}-{file}"));
+    let keep = std::fs::create_dir_all(&kept_dir).and_then(|_| std::fs::rename(&aside, &kept).or_else(|_| std::fs::copy(&aside, &kept).and_then(|_| std::fs::remove_file(&aside))));
+    match keep {
+        Ok(()) => undo::record(undo::Kind::Swap, label, vec![(fsops::to_string(arc), fsops::to_string(&kept))], vec![]),
+        Err(_) => {
+            // Could not keep it in P6's folder: leave nothing hidden behind; this change can't be undone.
+            let _ = std::fs::remove_file(&kept);
+            let _ = std::fs::remove_file(&aside);
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -985,22 +1222,75 @@ fn view_close(tokens: State<'_, Arc<viewer::Tokens>>) {
     tokens.revoke_all()
 }
 
+/// Previews are prepared off the UI thread, and the viewer stops waiting after
+/// 10 s, so no file can freeze P6 (A13.13). The work itself is size-capped.
+async fn preview_task<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
+    match tokio::time::timeout(std::time::Duration::from_secs(10), blocking(f)).await {
+        Ok(r) => r,
+        Err(_) => Err("This preview took too long, so P6 stopped waiting. Use Open to view the file in its app.".into()),
+    }
+}
+
 #[tauri::command]
 async fn view_text(path: String) -> Res<viewer::TextView> {
     abs(&path)?;
-    blocking(move || viewer::text(Path::new(&path))).await
+    preview_task(move || viewer::text(Path::new(&path))).await
 }
 
 #[tauri::command]
 async fn view_sheets(path: String) -> Res<Vec<viewer::Sheet>> {
     abs(&path)?;
-    blocking(move || viewer::sheets(Path::new(&path))).await
+    preview_task(move || viewer::sheets(Path::new(&path))).await
 }
 
 #[tauri::command]
 async fn view_doc(path: String) -> Res<viewer::DocView> {
     abs(&path)?;
-    blocking(move || viewer::document(Path::new(&path))).await
+    preview_task(move || viewer::document(Path::new(&path))).await
+}
+
+#[tauri::command]
+async fn view_code(path: String) -> Res<preview::Code> {
+    abs(&path)?;
+    preview_task(move || preview::code_view(Path::new(&path))).await
+}
+
+#[tauri::command]
+async fn view_markdown(path: String) -> Res<preview::MdNode> {
+    abs(&path)?;
+    preview_task(move || preview::markdown(Path::new(&path))).await
+}
+
+#[tauri::command]
+async fn view_hex(path: String, offset: u64, len: u64) -> Res<preview::HexPage> {
+    abs(&path)?;
+    preview_task(move || preview::hex(Path::new(&path), offset, len)).await
+}
+
+#[tauri::command]
+async fn view_mail(path: String) -> Res<preview::Mail> {
+    abs(&path)?;
+    preview_task(move || preview::mail(Path::new(&path))).await
+}
+
+/// Labelled details: `kind` is "cert", "program" or "font".
+#[tauri::command]
+async fn view_details(path: String, kind: String) -> Res<Vec<preview::Section>> {
+    abs(&path)?;
+    preview_task(move || match kind.as_str() {
+        "cert" => preview::certificate(Path::new(&path)),
+        "program" => preview::program(Path::new(&path)),
+        "font" => preview::font(Path::new(&path)),
+        _ => Err("Unknown details".into()),
+    })
+    .await
+}
+
+#[tauri::command]
+async fn view_compare(a: String, b: String) -> Res<preview::Diff> {
+    abs(&a)?;
+    abs(&b)?;
+    preview_task(move || preview::compare(Path::new(&a), Path::new(&b))).await
 }
 
 // ── Terminal ────────────────────────────────────────────────────────────────
@@ -1123,6 +1413,10 @@ pub fn run() {
                     tokio::time::sleep(std::time::Duration::from_secs(30 * 60)).await;
                 }
             });
+            // Copies made to open items inside archives are only needed while they're open.
+            std::thread::spawn(|| {
+                let _ = std::fs::remove_dir_all(archive::temp_root());
+            });
             let idx = indexer::Indexer::new();
             idx.start(app.handle().clone());
             app.manage(idx);
@@ -1141,6 +1435,17 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             places,
             list_dir,
+            list_any,
+            archive_temp,
+            archive_extract_items,
+            archive_change,
+            view_code,
+            view_markdown,
+            view_hex,
+            view_mail,
+            view_details,
+            view_compare,
+            open_link,
             list_subdirs,
             stat,
             is_protected,

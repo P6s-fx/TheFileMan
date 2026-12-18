@@ -98,6 +98,8 @@ export const commandList = (c: Ctx): Cmd[] => {
     { label: 'Add selection to Shelf', keys: 'Ctrl+Shift+S', run: shelfAdd },
     { label: `Shelf (${shelf.get().length})`, keys: 'Ctrl+Alt+S', run: shelfToggle },
     { label: 'Compress selection to ZIP', run: () => void compressPaths(sel.map((e) => e.path)) },
+    { label: 'Compress selection to… (ZIP, 7z, tar.zst)', run: () => void import('./arcjobs').then((m) => m.compressAs(sel.map((e) => e.path))) },
+    { label: 'Compare two files (the selection, or one in each pane)', keys: 'Ctrl+Shift+D', run: () => void import('./actions').then((m) => m.compareSelected()) },
     ...(one && !one.is_dir && isArchive(one.path)
       ? [
           { label: 'Extract here', run: () => void extractArchive(one.path, null) },

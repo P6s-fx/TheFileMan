@@ -5,6 +5,7 @@ import { extOf, viewKind, type OpenHow } from './filetypes';
 import { baseName, h, parentOf, samePath } from './dom';
 import { addRecent } from './recent';
 import { isSmart, smartEntries } from './smart';
+import { archiveOf, canChange, insideArchive, isArchiveName, noteArchive } from './archives';
 import { activePane, clipboard, cwd, entries, history, osClip, panes, selection, settings, updateSettings, type PaneId, type ViewMode } from './store';
 
 /** Hooks filled in by UI modules (avoids import cycles). */
@@ -30,6 +31,19 @@ export const ui = {
 /** Per pane: the newest folder load, so an older, slower one is dropped. */
 const loadSeq = [0, 0];
 
+/** A folder's items; inside an archive, the archive's (A13.1). */
+const listFolder = async (path: string): Promise<Entry[]> => {
+  const r = await api.listAny(path, settings.get().showHidden);
+  if (r.archive) noteArchive(r.archive);
+  return r.entries;
+};
+
+/** The folder to watch for a pane: an archive's own folder, so changes to it show. */
+const watchTarget = (path: string): string => {
+  const arc = archiveOf(path);
+  return arc ? (parentOf(arc) ?? path) : path;
+};
+
 /** Show `path` in a pane's list (the active one unless given). Returns false if it could not be opened. */
 export const navigate = async (path: string, push = true, which: PaneId = activePane.get()): Promise<boolean> => {
   const P = panes[which];
@@ -41,7 +55,7 @@ export const navigate = async (path: string, push = true, which: PaneId = active
   }, 400);
   try {
     const smart = isSmart(path);
-    const list = smart ? await smartEntries(path) : await api.listDir(path, settings.get().showHidden);
+    const list = smart ? await smartEntries(path) : await listFolder(path);
     if (seq !== loadSeq[which]) return false; // a newer navigation won
     const prev = P.cwd.get();
     if (push && prev && !samePath(prev, path)) {
@@ -52,7 +66,7 @@ export const navigate = async (path: string, push = true, which: PaneId = active
     P.cwd.set(path);
     P.entries.set(list);
     if (which === activePane.get()) ui.revealInTree(path);
-    if (!smart) api.watchDir(path, which).catch(() => {});
+    if (!smart) api.watchDir(watchTarget(path), which).catch(() => {});
     return true;
   } catch (e) {
     if (seq === loadSeq[which]) toast(errText(e), 'error');
@@ -70,7 +84,7 @@ export const refresh = async (which: PaneId = activePane.get()): Promise<void> =
   if (!dir) return;
   try {
     const seq = loadSeq[which];
-    const list = isSmart(dir) ? await smartEntries(dir) : await api.listDir(dir, settings.get().showHidden);
+    const list = isSmart(dir) ? await smartEntries(dir) : await listFolder(dir);
     if (seq !== loadSeq[which] || !samePath(dir, P.cwd.get())) return; // the user moved on
     const keep = new Set(list.map((e) => e.path));
     P.selection.set(new Set([...P.selection.get()].filter((p) => keep.has(p))));
@@ -96,6 +110,13 @@ export const goForward = (): void => {
 
 export const goUp = (): void => {
   if (isSmart(cwd.get())) return;
+  // At the top of an archive, Up goes to the folder the archive is in.
+  const arc = archiveOf(cwd.get());
+  if (arc && samePath(arc, cwd.get())) {
+    const p = parentOf(arc);
+    if (p) void navigate(p).then((ok) => ok && ui.selectInList(arc));
+    return;
+  }
   const p = parentOf(cwd.get());
   if (p) void navigate(p);
 };
@@ -107,14 +128,14 @@ export const howToOpen = (name: string): OpenHow => {
   const s = settings.get();
   const rule = s.openRules[extOf(name)];
   if (rule) return rule;
-  return viewKind(name, true) ? s.openSupported : s.openOther;
+  return viewKind(name, true, true) ? s.openSupported : s.openOther;
 };
 
 /** "How do you want to open this?" with an optional "always" for the extension. */
 const askOpen = async (path: string): Promise<OpenHow | 'choose' | ''> => {
   const name = baseName(path);
   const ext = extOf(name);
-  const viewable = !!viewKind(name, true);
+  const viewable = !!viewKind(name, true, true);
   const always = h('input', { type: 'checkbox' });
   const body = h(
     'div',
@@ -149,12 +170,38 @@ export const openInDefaultApp = async (path: string): Promise<void> => {
 /** Folders navigate; files open the configured way (docs/02-FEATURES.md A3.1). */
 export const openEntry = async (e: Pick<Entry, 'path' | 'is_dir'>, how?: OpenHow): Promise<void> => {
   if (e.is_dir) return void (await navigate(e.path));
-  let mode: OpenHow | 'choose' | '' = how ?? howToOpen(baseName(e.path));
+  const name = baseName(e.path);
+  // Archives open like folders, unless a rule for the extension says otherwise (A13.1).
+  const asFolder = !how && isArchiveName(name) && settings.get().archivesAsFolders && !settings.get().openRules[extOf(name)];
+  // An item inside an archive is copied out to P6's temporary folder first (A13.2).
+  if (insideArchive(e.path)) {
+    const tmp = await withTemp(e.path);
+    if (!tmp) return;
+    if (asFolder) return void (await navigate(tmp));
+    return openEntry({ path: tmp, is_dir: false }, how);
+  }
+  if (asFolder) return void (await navigate(e.path));
+  let mode: OpenHow | 'choose' | '' = how ?? howToOpen(name);
   if (mode === 'ask') mode = await askOpen(e.path);
   if (mode) addRecent(e.path);
   if (mode === 'viewer') return ui.view(e.path);
   if (mode === 'system') return openInDefaultApp(e.path);
   if (mode === 'choose') return openWith(e.path);
+};
+
+/** Copy an archive item to P6's temporary folder, saying so if it takes a moment. */
+export const withTemp = async (path: string): Promise<string | null> => {
+  let note: HTMLElement | null = null;
+  const slow = setTimeout(() => (note = sticky(`Opening ${baseName(path)} from the archive…`)), 400);
+  try {
+    return await api.archiveTemp(path);
+  } catch (err) {
+    toast(errText(err), 'error');
+    return null;
+  } finally {
+    clearTimeout(slow);
+    (note as HTMLElement | null)?.remove();
+  }
 };
 
 export const selectedPaths = (): string[] => [...selection.get()];
@@ -212,15 +259,28 @@ export const checkOsClip = (): void =>
     if (!has && osSynced) clipboard.set(null);
   }, () => {});
 
-/** A smart folder is a search, not a place: nothing can be put "here". */
+/** A smart folder is a search, not a place: nothing can be put "here". Inside
+ * an archive only copying in (ZIP), removing and renaming are offered. */
 export const realFolder = (dir: string): boolean => {
+  if (archiveOf(dir)) {
+    toast('This is inside an archive. Extract it to do this.');
+    return false;
+  }
   if (!isSmart(dir)) return true;
   toast('A smart folder shows search results. Open a real folder to do this.');
   return false;
 };
 
+/** Say an archive can't be changed (only ZIPs can); true when it can. */
+const changeable = (path: string): boolean => {
+  const arc = archiveOf(path);
+  if (arc && canChange(arc)) return true;
+  toast(`${arc ? baseName(arc) : 'This archive'} is read-only in P6. Only ZIP archives can be changed; extract it to change it.`);
+  return false;
+};
+
 export const paste = async (dest = cwd.get()): Promise<void> => {
-  if (!dest || !realFolder(dest)) return;
+  if (!dest || (isSmart(dest) && !realFolder(dest))) return;
   // The system clipboard is the source of truth, as in Explorer: files copied in
   // another app paste here; P6's own copy is the fallback if it can't be read.
   let clip = clipboard.get();
@@ -245,10 +305,18 @@ let working = false;
 
 export const moveOrCopy = async (paths: string[], dest: string, isMove: boolean): Promise<void> => {
   // Guards only the asking part (a held key or a second drop); the copy itself is a job.
-  if (working || !realFolder(dest)) return;
+  if (working || !paths.length) return;
+  const intoArchive = !!archiveOf(dest);
+  const fromArchive = insideArchive(paths[0]);
+  if (isSmart(dest) && !realFolder(dest)) return;
+  if (intoArchive && fromArchive) return toast('Extract one of these archives first to copy between them.');
+  if (intoArchive && !changeable(dest)) return;
+  if ((intoArchive || fromArchive) && isMove) toast('Items are copied, not moved, into or out of an archive.');
   working = true;
   try {
-    await import('./jobs').then((m) => m.startTransfer(paths, dest, isMove));
+    if (intoArchive) await import('./arcjobs').then((m) => m.changeArchive('add', paths, dest));
+    else if (fromArchive) await import('./arcjobs').then((m) => m.copyOutOfArchive(paths, dest));
+    else await import('./jobs').then((m) => m.startTransfer(paths, dest, isMove));
   } finally {
     working = false;
   }
@@ -258,6 +326,12 @@ export const deleteSel = async (permanent: boolean): Promise<void> => {
   const paths = selectedPaths();
   if (!paths.length) return;
   const what = paths.length === 1 ? `"${baseName(paths[0])}"` : `${paths.length} items`;
+  if (insideArchive(paths[0])) {
+    if (!changeable(paths[0])) return;
+    const arc = baseName(archiveOf(paths[0]) ?? '');
+    if (!(await confirmDialog('Remove from archive', `Remove ${what} from ${arc}? Ctrl+Z puts ${paths.length === 1 ? 'it' : 'them'} back.`, 'Remove', true))) return;
+    return void (await import('./arcjobs').then((m) => m.changeArchive('delete', paths, null)));
+  }
   if (permanent) {
     const ok = await confirmDialog(
       'Delete permanently',
@@ -311,6 +385,10 @@ export const newTextFile = async (): Promise<void> => {
 
 export const renameTo = async (path: string, newName: string): Promise<void> => {
   if (!newName || newName === baseName(path)) return;
+  if (insideArchive(path)) {
+    if (changeable(path)) await import('./arcjobs').then((m) => m.changeArchive('rename', [path], null, newName));
+    return;
+  }
   try {
     const e = await api.rename(path, newName);
     await refresh();
@@ -386,6 +464,9 @@ export const openWith = async (path: string): Promise<void> => {
     toast(errText(e), 'error');
   }
 };
+
+/** Compare two files (A13.12); the logic loads with the compare view. */
+export const compareSelected = (): Promise<void> => import('./filediff').then((m) => m.compareSelected());
 
 /** Properties dialog (its own chunk: folder size, checksums). */
 export const properties = (path: string): Promise<void> => import('./props').then((m) => m.properties(path));
