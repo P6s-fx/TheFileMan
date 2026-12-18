@@ -139,7 +139,7 @@ export const buildChatPanel = (): { el: HTMLElement; focus: () => void } => {
 
   const banner = h('div', { class: 'ai-banner' });
   const log = h('div', { class: 'ai-log', 'aria-live': 'polite' });
-  const input = h('textarea', { class: 'ai-ask', rows: '2', placeholder: 'Ask about your files… (Enter to send, Shift+Enter for a new line)', spellcheck: 'true', 'aria-label': 'Question' });
+  const input = h('textarea', { class: 'ai-ask', rows: '2', placeholder: 'Ask about your files…', title: 'Enter sends; Shift+Enter starts a new line', spellcheck: 'true', 'aria-label': 'Question (Enter sends, Shift+Enter for a new line)' });
   const send = h('button', { class: 'btn primary', text: 'Send' });
   const fresh = h('button', { class: 'btn', text: 'New chat', title: 'Start over (clears this conversation)' });
   const el = h('div', { class: 'ai' }, banner, log, h('div', { class: 'ai-input-row' }, input, h('div', { class: 'ai-btns' }, send, fresh)));
@@ -152,7 +152,7 @@ export const buildChatPanel = (): { el: HTMLElement; focus: () => void } => {
       const setup = h('button', { class: 'btn primary', text: 'Set up AI' });
       on(setup, 'click', () => openSettings('AI'));
       banner.className = 'ai-banner none';
-      banner.replaceChildren(h('span', { text: 'No AI provider yet. Nothing is sent anywhere.' }), setup);
+      banner.replaceChildren(h('span', { text: 'No AI provider yet. Nothing is sent anywhere.', title: 'No AI provider yet. Nothing is sent anywhere.' }), setup);
       return;
     }
     const gear = h('button', { class: 'btn', text: 'Change' });

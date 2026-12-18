@@ -14,6 +14,17 @@ Phase 12 (views), in progress.
 
 ### Changed
 - Start-up code is 16 KB smaller: P6 calls the few window functions it needs directly instead of loading Tauri's whole window library.
+- Tabs can be used from the keyboard: Tab reaches the current tab, ← → Home End move between tabs, Enter opens one, Delete closes it, and the Menu key (or Shift+F10) opens its menu. The current tab is easier to see.
+- With more tabs than fit, an **All tabs** button lists them all, and the + (new tab) button stays visible.
+- The dividers beside the folder tree, the right panel and the terminal can be focused with Tab and moved with the arrow keys (Shift for bigger steps).
+
+### Fixed
+- In a small window the side panels, terminal and status bar no longer squeeze the file list or push the window buttons off-screen: the side panels and terminal give way to the list, and long status text is cut short with "…".
+- In a deep folder the address bar keeps the current folder in view and fades out the start of the path instead of cutting off its end.
+- Dialogs and menus never grow taller than the window: their middle part scrolls, so Close and OK stay reachable.
+- The size of a file under 1 KB reads "1 byte", not "1 B (1 bytes)".
+- P6 no longer starts with an open but empty terminal panel.
+- In a narrow right panel the Index, Search and Chat tabs drop their icons instead of being cut off.
 
 ## [0.11.0] - 2026-12-14
 

@@ -171,6 +171,8 @@ export const buildTerminal = (host: HTMLElement, currentDir: () => string): void
     for (const t of tabs.values()) t.term.options.theme = theme;
   });
   ui.openTerminal = (dir) => void openTerminal(dir);
+  // Shells do not survive a restart: never come back to an open, empty panel.
+  if (settings.get().terminalOpen) showPanel(false);
 };
 
 /** Toggle: show the panel, creating a terminal in `dir` if none exists. */

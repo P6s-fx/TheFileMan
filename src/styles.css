@@ -178,11 +178,14 @@ button {
 /* ── App grid ─────────────────────────────────────────────────────────── */
 #app {
   display: grid;
-  grid-template-rows: var(--tabs-h) var(--toolbar-h) 1fr 4px var(--term-h) var(--status-h);
+  /* The terminal never takes more than 40% of a short window. */
+  grid-template-rows: var(--tabs-h) var(--toolbar-h) minmax(0, 1fr) 4px min(var(--term-h), 40vh) var(--status-h);
+  /* Nothing inside may widen the window past the screen (long status text, a job…). */
+  grid-template-columns: minmax(0, 1fr);
   height: 100vh;
 }
 #app.no-term {
-  grid-template-rows: var(--tabs-h) var(--toolbar-h) 1fr 0 0 var(--status-h);
+  grid-template-rows: var(--tabs-h) var(--toolbar-h) minmax(0, 1fr) 0 0 var(--status-h);
 }
 /* Pin every section to its row so hiding the terminal never shifts the status bar. */
 #app > .tabs {
@@ -209,11 +212,12 @@ button {
 }
 .main {
   display: grid;
-  grid-template-columns: var(--tree-w) 4px 1fr 4px var(--right-w);
+  /* Side panels give way in a small window, so the file list keeps room. */
+  grid-template-columns: min(var(--tree-w), 24vw) 4px minmax(0, 1fr) 4px min(var(--right-w), 30vw);
   min-height: 0;
 }
 #app.no-right .main {
-  grid-template-columns: var(--tree-w) 4px 1fr 0 0;
+  grid-template-columns: min(var(--tree-w), 30vw) 4px minmax(0, 1fr) 0 0;
 }
 #app.no-right .split-right,
 #app.no-right .right {
@@ -260,8 +264,10 @@ button {
   background: var(--bg-panel);
   border-top: 1px solid var(--border);
 }
-.split:hover {
+.split:hover,
+.split:focus-visible {
   background: var(--accent);
+  outline: none;
 }
 
 /* ── Folder tabs ──────────────────────────────────────────────────────── */
@@ -325,8 +331,13 @@ button {
   background: var(--bg-hover);
 }
 .tab.active {
-  background: var(--bg-side);
+  background: var(--bg);
   color: var(--fg);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.tab:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 /* Pinned: icon only, fixed width, never a close button. */
 .tab.pinned {
@@ -362,9 +373,24 @@ button {
 .tabs.single .tab .tab-x {
   visibility: hidden;
 }
-.tab-add {
-  align-self: center;
+.tab-end {
+  position: sticky;
+  right: -6px;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
   flex: none;
+  padding-right: 6px;
+  background: var(--bg-panel);
+}
+.tab-all {
+  display: none;
+}
+.tabs.overflow .tab-all {
+  display: grid;
+}
+.tabs.overflow .tab-end {
+  box-shadow: -1px 0 0 var(--border);
 }
 
 /* ── Toolbar ──────────────────────────────────────────────────────────── */
@@ -409,6 +435,13 @@ button {
   min-width: 0;
   overflow: hidden;
   padding: 0 4px;
+}
+.crumb-segs > * {
+  flex: none;
+}
+/* Earlier folders are scrolled out of view: fade the left edge. */
+.crumb-segs.clipped {
+  mask-image: linear-gradient(to right, transparent 0, #000 28px);
 }
 .crumb {
   padding: 2px 6px;
@@ -704,7 +737,7 @@ button {
 @container (max-width: 430px) {
   .center .list-head,
   .v-details .row {
-    grid-template-columns: minmax(100px, 1fr) 76px;
+    grid-template-columns: minmax(0, 1fr) auto;
   }
   .center .list-head .c-date,
   .v-details .row .c-date {
@@ -867,6 +900,17 @@ body.dragging * {
   display: flex;
   border-bottom: 1px solid var(--border);
   padding: 0 6px;
+  container-type: inline-size;
+  overflow: hidden;
+}
+/* A narrow panel shows the tab names without their icons. */
+@container (max-width: 250px) {
+  .rp-tab .ic {
+    display: none;
+  }
+  .rp-tab {
+    padding-inline: 8px;
+  }
 }
 .rp-tab {
   display: flex;
@@ -1267,22 +1311,46 @@ body.dragging * {
   background: var(--bg-side);
   border-top: 1px solid var(--border);
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
 }
-.status-mid {
-  flex: 1;
+/* When space runs out: the note in the middle gives way first, then jobs, then the
+   index status; the item count stays. */
+.status > * {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.status > :first-child {
+  flex: none;
+}
+.status-mid {
+  flex: 1 100 0;
+}
+.status > :last-child {
+  flex: 0 1 auto;
 }
 
 /* ── Background jobs (status bar) ───────────────────────────────────── */
 .jobs {
   display: flex;
   gap: 12px;
+  flex: 0 10 auto;
 }
 .job {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+.job .job-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.job-bar,
+.job .job-x {
+  flex: none;
 }
 .job-bar {
   width: 80px;
@@ -1501,6 +1569,9 @@ body.dragging * {
   position: fixed;
   z-index: 60;
   min-width: 220px;
+  /* A long menu in a short window scrolls instead of running off screen. */
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
   padding: 4px;
   background: var(--bg-elev);
   border: 1px solid var(--border-strong);
@@ -1556,12 +1627,25 @@ body.dragging * {
 .modal {
   min-width: 380px;
   max-width: min(640px, 92vw);
+  /* Never taller than the window: the title and buttons stay put, the middle scrolls. */
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 16px);
   background: var(--bg-elev);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
 }
+.modal > :not(.modal-title, .modal-actions) {
+  min-height: 0;
+  overflow: auto;
+}
+.modal-title > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .modal-title {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1592,6 +1676,7 @@ body.dragging * {
   color: var(--fg-dim);
 }
 .modal-actions {
+  flex: none;
   display: flex;
   justify-content: flex-end;
   gap: 8px;

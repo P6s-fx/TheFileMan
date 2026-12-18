@@ -59,7 +59,8 @@ const checksums = (path: string, running: Set<number>): HTMLElement => {
   return h('div', { class: 'hs' }, h('div', { class: 'set-label', text: 'Checksum' }), seg, out, status, h('div', { class: 'ix-actions' }, copy, compare));
 };
 
-const sizeText = (bytes: number): string => `${formatSize(bytes)} (${bytes.toLocaleString()} bytes)`;
+const sizeText = (bytes: number): string =>
+  bytes < 1024 ? `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}` : `${formatSize(bytes)} (${bytes.toLocaleString()} bytes)`;
 
 export const properties = async (path: string): Promise<void> => {
   const running = new Set<number>();

@@ -51,12 +51,32 @@ const paintTab = (t: Tab): void => {
   t.el.classList.toggle('active', t === active);
   t.el.classList.toggle('pinned', t.pinned);
   t.el.setAttribute('aria-selected', String(t === active));
+  t.el.setAttribute('aria-label', `${t.pinned ? 'Pinned tab: ' : ''}${name}`);
+  // One tab stop for the strip: the active tab; arrows move between tabs.
+  t.el.tabIndex = t === active ? 0 : -1;
 };
 
 const paintAll = (): void => {
   tabs.forEach(paintTab);
   strip.classList.toggle('single', tabs.length === 1);
 };
+
+/** More tabs than fit: show the "all tabs" button. */
+const checkOverflow = (): void => {
+  strip.classList.toggle('overflow', strip.scrollWidth > strip.clientWidth + 1);
+};
+
+/** Every tab in a menu, for when the strip is too full to see them all. */
+const allTabsMenu = (x: number, y: number): void =>
+  openMenu(
+    x,
+    y,
+    tabs.map((t) => ({
+      label: baseName(t.cwd) || t.cwd || 'New tab',
+      keys: t === active ? 'Current' : t.pinned ? 'Pinned' : undefined,
+      run: () => void activateTab(t),
+    })),
+  );
 
 /** Copy the live list state into the active tab. */
 const saveActive = (): void => {
@@ -88,7 +108,7 @@ export const activateTab = async (t: Tab): Promise<void> => {
 
 const makeTab = (dir: string, pinned = false): Tab => {
   const label = h('span', { class: 'tab-label' });
-  const close = h('button', { class: 'tab-x', title: 'Close tab (Ctrl+W)', 'aria-label': 'Close tab' }, icon('close'));
+  const close = h('button', { class: 'tab-x', title: 'Close tab (Ctrl+W)', 'aria-label': 'Close tab', tabindex: '-1' }, icon('close'));
   const el = h('div', { class: 'tab', role: 'tab' }, icon('folder', 'k-folder'), label, close);
   const t: Tab = { cwd: dir, back: [], forward: [], sel: [], scroll: 0, el, label, pinned };
   on(el, 'contextmenu', (e) => {
@@ -98,6 +118,23 @@ const makeTab = (dir: string, pinned = false): Tab => {
   });
   on(el, 'pointerdown', (e) => {
     if (e.button === 0 && !(e.target as HTMLElement).closest('.tab-x')) startReorder(t, e);
+  });
+  on(el, 'keydown', (e) => {
+    const i = tabs.indexOf(t);
+    const go = (j: number): void => tabs[(j + tabs.length) % tabs.length]?.el.focus();
+    if (e.key === 'ArrowRight') go(i + 1);
+    else if (e.key === 'ArrowLeft') go(i - 1);
+    else if (e.key === 'Home') go(0);
+    else if (e.key === 'End') go(tabs.length - 1);
+    else if (e.key === 'Enter' || e.key === ' ') void activateTab(t);
+    else if (e.key === 'Delete') {
+      closeTab(t);
+      active?.el.focus();
+    } else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+      const r = el.getBoundingClientRect();
+      tabMenu(t, r.left + 8, r.bottom);
+    } else return;
+    e.preventDefault();
   });
   on(el, 'auxclick', (e) => {
     if (e.button === 1) closeTab(t); // middle-click closes, like a browser
@@ -278,11 +315,20 @@ const dropOutside = async (t: Tab, ev: PointerEvent): Promise<void> => {
 // ── Build ───────────────────────────────────────────────────────────────────
 
 export const buildTabs = (): HTMLElement => {
-  addBtn = h('button', { class: 'icon-btn tab-add', title: 'New tab (Ctrl+T)', 'aria-label': 'New tab' }, icon('plus'));
-  on(addBtn, 'click', () => newTab(cwd.get() || fallbackDir));
+  const plus = h('button', { class: 'icon-btn tab-add', title: 'New tab (Ctrl+T)', 'aria-label': 'New tab' }, icon('plus'));
+  on(plus, 'click', () => newTab(cwd.get() || fallbackDir));
+  const all = h('button', { class: 'icon-btn tab-all', title: 'All tabs', 'aria-label': 'All tabs', 'aria-haspopup': 'menu' }, icon('down'));
+  on(all, 'click', () => {
+    const r = all.getBoundingClientRect();
+    allTabsMenu(r.left, r.bottom);
+  });
+  // Stays at the right edge of the strip however many tabs there are.
+  addBtn = h('div', { class: 'tab-end' }, all, plus);
   strip = h('div', { class: 'tabs', role: 'tablist' }, addBtn);
   // Double-clicking empty strip space maximises the window (it is the title bar).
   on(strip, 'wheel', (e) => (strip.scrollLeft += e.deltaY), { passive: true });
+  new ResizeObserver(checkOverflow).observe(strip);
+  new MutationObserver(checkOverflow).observe(strip, { childList: true });
   cwd.sub(() => {
     if (!active || samePath(active.cwd, cwd.get())) return;
     active.cwd = cwd.get();

@@ -103,7 +103,18 @@ const buildCrumbs = (): HTMLElement => {
       segs.append(b);
     });
     if (s === '/') segs.prepend(h('button', { class: 'crumb', 'data-path': '/', text: '/' }));
+    showEnd();
   };
+  // A long path keeps its end (the current folder) in view; the start gives way.
+  const showEnd = (): void => {
+    segs.scrollLeft = segs.scrollWidth;
+    segs.classList.toggle('clipped', segs.scrollLeft > 0);
+  };
+  new ResizeObserver(showEnd).observe(segs);
+  on(segs, 'wheel', (e) => {
+    segs.scrollLeft += e.deltaY || e.deltaX;
+    segs.classList.toggle('clipped', segs.scrollLeft > 0);
+  }, { passive: true });
   const edit = (): void => {
     input.value = cwd.get();
     segs.hidden = true;
@@ -293,18 +304,40 @@ const treeMenu = (e: MouseEvent, path: string, isDir: boolean): void => {
 // ── Splitters ───────────────────────────────────────────────────────────────
 
 const splitter = (kind: 'tree' | 'right' | 'term'): HTMLElement => {
-  const el = h('div', { class: `split split-${kind}`, role: 'separator' });
+  const label = { tree: 'Resize folder tree', right: 'Resize right panel', term: 'Resize terminal' }[kind];
+  const el = h('div', {
+    class: `split split-${kind}`,
+    role: 'separator',
+    tabindex: '0',
+    title: `${label} (drag, or focus and use the arrow keys)`,
+    'aria-label': label,
+    'aria-orientation': kind === 'term' ? 'horizontal' : 'vertical',
+  });
+  // The panel as shown: a small window can show it narrower than its setting.
+  const shown = (): { tree: number; right: number; term: number } => ({
+    tree: (el.previousElementSibling as HTMLElement | null)?.getBoundingClientRect().width ?? settings.get().treeWidth,
+    right: (el.nextElementSibling as HTMLElement | null)?.getBoundingClientRect().width ?? settings.get().rightWidth,
+    term: (el.nextElementSibling as HTMLElement | null)?.getBoundingClientRect().height || settings.get().terminalHeight,
+  });
+  const apply = (base: ReturnType<typeof shown>, dx: number, dy: number): void => {
+    if (kind === 'tree') updateSettings({ treeWidth: Math.round(Math.max(160, Math.min(600, base.tree + dx))) });
+    if (kind === 'right') updateSettings({ rightWidth: Math.round(Math.max(260, Math.min(720, base.right - dx))) });
+    if (kind === 'term') updateSettings({ terminalHeight: Math.round(Math.max(100, Math.min(innerHeight - 200, base.term - dy))) });
+  };
+  on(el, 'keydown', (e) => {
+    const step = e.shiftKey ? 64 : 16;
+    const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    apply(shown(), d[0], d[1]);
+  });
   on(el, 'pointerdown', (e) => {
     e.preventDefault();
     el.setPointerCapture(e.pointerId);
-    const s0 = settings.get();
+    const base = shown();
     const x0 = e.clientX;
     const y0 = e.clientY;
-    const move = (ev: PointerEvent): void => {
-      if (kind === 'tree') updateSettings({ treeWidth: Math.max(160, Math.min(600, s0.treeWidth + ev.clientX - x0)) });
-      if (kind === 'right') updateSettings({ rightWidth: Math.max(260, Math.min(720, s0.rightWidth - (ev.clientX - x0))) });
-      if (kind === 'term') updateSettings({ terminalHeight: Math.max(100, Math.min(innerHeight - 200, s0.terminalHeight - (ev.clientY - y0))) });
-    };
+    const move = (ev: PointerEvent): void => apply(base, ev.clientX - x0, ev.clientY - y0);
     const up = (): void => {
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', up);
