@@ -35,7 +35,7 @@ The *Phase* column refers to [04-ROADMAP.md](04-ROADMAP.md).
 | A1.1 | Left **tree**: places (Home, Desktop, Documents, Downloads), drives and mounts, then lazy-loaded folders | Expanding a folder loads only its direct subfolders. A 1,000-folder level renders in < 50 ms. |
 | A1.2 | Clicking a **folder** in the tree opens it in the centre view | Single click opens it. The arrow only expands or collapses. |
 | A1.3 | Clicking a **file** in the tree opens it in its default app | Uses the OS default handler (ShellExecute on Windows, xdg-open on Linux). |
-| A1.4 | Centre **details view**: Name, Modified, Type, Size; sort by any column; folders first; natural sort (file2 < file10) | Virtual scrolling: only visible rows exist in the DOM. 100k-item folders scroll smoothly. |
+| A1.4 | Centre **details view**: Name, Modified, Type, Size (more columns: A11.4); sort by any column (several: A11.2); folders first; natural sort (file2 < file10) | Virtual scrolling: only visible rows exist in the DOM. 100k-item folders scroll smoothly. |
 | A1.5 | Double-clicking a folder enters it; double-clicking a file opens it | Enter key does the same. |
 | A1.6 | Back, forward, up, refresh; editable breadcrumb (click a segment, or type or paste a path) | Alt+← / Alt+→ / Alt+↑ / F5; Ctrl+L focuses the path. |
 | A1.7 | The tree follows the current folder: it reveals and highlights it | — |
@@ -98,6 +98,16 @@ Everything works without a mouse, and the shortcut sheet opens with F1 (or Ctrl+
 | A10.3 | Address bar with Alt+D or Ctrl+L; tree with arrows, Home/End, →/← to expand or collapse; type-ahead in the list | — |
 | A10.4 | Every dialog opens with focus on a button, and Esc cancels | — |
 | A10.5 | Focus rings appear for keyboard navigation only (:focus-visible) | — |
+
+### A11. Views, columns, folder sizes and the Shelf (P1, Phase 12)
+| # | Feature | Acceptance criteria |
+|---|---|---|
+| A11.1 | **Per-folder view memory**: each folder keeps its own layout, sort, grouping and Details columns | Changing any of them in a folder saves them for that folder only; folders never changed use the default. View menu: "Make this the default view", "Reset this folder's view". Settings → Files → "Remember the view of each folder" (on by default; off = one view everywhere). Up to 1,000 folders are remembered (least recently used dropped). Survives a restart. Each pane follows its own folder's view. |
+| A11.2 | **Multi-sort**: click a column header to sort by it (again to reverse); Shift+click adds it as the next key (again: reverse, third time: remove) | Up to 3 keys, shown as ▲1 ▼2. Folders stay first. Palette: "Sort by …", "Then sort by …", "Reverse sort". |
+| A11.3 | **Grouping**: none, Type, Kind (Folders, Pictures, Videos, Music, Documents, Archives, Code, Other), Date modified (Today, Yesterday, Earlier this week, Last week, Earlier this month, Last month, Earlier this year, Older), Size (Empty, Tiny < 16 KB, Small < 1 MB, Medium < 128 MB, Large < 1 GB, Huge), Name (first letter) | Works in every layout and stays virtualized: a group starts on a new row under a header with its name and count. Clicking a header (or Enter on it) selects the group. Arrow keys, Page Up/Down, Shift-selection and the rubber band cross groups. Group order follows the sort when the sort key is the grouping key. |
+| A11.4 | **Columns** in Details, chosen by right-clicking the header (or "Columns…" in the palette / View menu): Date modified, Type, Size, Date created, Dimensions, Duration, Date taken, Authors / Artist, Title, Album, Camera | Name is always shown. Metadata is read in Rust only for the rows on screen (or for the whole folder when sorting or grouping by it), cached by path, size and date. Windows: the Windows Property System (the same values as Explorer). Linux, and as a fallback: picture dimensions from the file header, EXIF date taken and camera, audio tags (duration, artist, title, album). Unknown values stay blank and sort last. |
+| A11.5 | **Folder sizes in the list**: "Calculate folder sizes" (View menu, folder background menu, palette, Ctrl+Shift+B) counts every subfolder in Rust, in parallel | Sizes appear as each folder finishes ("Counting…" before). Moving to another folder stops the count. Cached for the session; a change P6 makes inside a folder, or one its watcher reports, drops that folder's entry. Settings → Files → "Folder sizes in the list": "When I ask" (default) or "Always, on local drives". Sorting by size uses the counted sizes (folders still first). |
+| A11.6 | **Shelf**: collect files and folders from many places, then Copy here / Move here into the active pane's folder | "Add to Shelf" (context menu, Ctrl+Shift+S, or drop onto the Shelf button). The status-bar Shelf button (Ctrl+Alt+S) shows the count and opens the Shelf: name and folder of each item, Remove (Del), Show in folder, Clear. Copy/Move go through the transfer engine (conflict dialog, undo); moved items leave the Shelf. The Shelf survives a restart; items that no longer exist are marked and skipped. Fully keyboard-usable. |
 
 ### A8. Built-in viewer (P0, Phase 1.5)
 | # | Feature | Acceptance criteria |

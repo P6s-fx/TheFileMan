@@ -2,8 +2,9 @@
 // selection (click / ctrl / shift / rubber-band), drag and drop (inside P6 and out
 // to other apps), inline rename and keyboard.
 //
-// Every view is a grid of equal cells: Details is 1 column of rows, Tiles and
-// Large icons are N columns. Only visible cells are in the DOM.
+// Every view is a grid of equal cells: Details is 1 column of rows, Tiles,
+// Large icons and Photos are N columns. With grouping (A11.3) each group starts
+// a new row under a header row. Only visible cells and headers are in the DOM.
 //
 // Pointer rules:
 //  - Details: press on a row's icon/name → select and drag; elsewhere → rubber-band
@@ -15,7 +16,12 @@ import { goUp, moveOrCopy, openEntry, refresh, renameTo, ui } from './actions';
 import { confirmDialog, toast } from './dialogs';
 import { clear, formatDate, formatSize, h, on, samePath } from './dom';
 import { fileKind, icon, typeLabel } from './icons';
-import { activePane, clipboard, panes, settings, sortBy, type PaneId, type SortKey, type ViewMode } from './store';
+import { activePane, clipboard, panes, settings, type ColKey, type PaneId, type ViewMode } from './store';
+import { COLS, COL_ORDER, NAME_MIN, columnsWidth, comparator, fitColumns, grouper, needsMeta } from './columns';
+import { metaTick, sizeTick, wantMeta } from './meta';
+import { setViewState } from './views';
+import { openMenu } from './menu';
+import { addToShelf } from './shelfstate';
 import { rowHeight } from './theme';
 import { treeFolderAt } from './tree';
 
@@ -28,7 +34,8 @@ interface Item extends HTMLElement {
   nm: HTMLElement;
   a?: HTMLElement;
   b?: HTMLElement;
-  c?: HTMLElement;
+  /** Details: one cell per shown column after Name. */
+  cells?: HTMLElement[];
 }
 
 let ctxHandler: (e: MouseEvent, entry: Entry | null) => void = () => {};
@@ -76,6 +83,10 @@ export interface ListApi {
   view: () => Entry[];
   /** Compare marks per path (compare panes), or null to clear them. */
   setMarks: (marks: Map<string, Mark> | null) => void;
+  /** Select the group of the item at the cursor (grouped views). */
+  selectGroup: () => void;
+  /** Open the column chooser under the header (Details). */
+  chooseColumns: () => void;
 }
 
 /** How an item compares with the other pane. */
@@ -88,8 +99,8 @@ const MARK_TEXT: Record<Mark, string> = {
 };
 
 const createList = (host: HTMLElement, idx: PaneId): ListApi => {
-  // This list's own folder, listing and selection (not the active pane's).
-  const { cwd, entries, selection } = panes[idx];
+  // This list's own folder, listing, selection and view (not the active pane's).
+  const { cwd, entries, selection, view: pv } = panes[idx];
   let marks: Map<string, Mark> | null = null;
 
   let view: Entry[] = [];
@@ -104,12 +115,27 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
   let emptyMsg: HTMLElement;
   let band: HTMLElement;
   let pool: Item[] = [];
+  const heads: HTMLElement[] = [];
 
   let L: Layout = { mode: 'details', cols: 1, w: 0, h: 22, pad: 0 };
+  /** Details columns shown after Name (the chosen ones that fit). */
+  let shownCols: ColKey[] = [];
+
+  // Groups: [label, first index, end index) over `view`; null = not grouped.
+  let groups: { label: string; start: number; end: number }[] | null = null;
+  // Rows: item rows hold items [start, end); header rows (group >= 0) hold a group's header.
+  let rowY = new Float64Array(0);
+  let rowH = new Float64Array(0);
+  let rowStart = new Int32Array(0);
+  let rowEnd = new Int32Array(0);
+  let rowGroup = new Int32Array(0);
+  let itemRow = new Int32Array(0);
+  let rowCount = 0;
+  let contentH = 0;
 
   const computeLayout = (): Layout => {
     const s = settings.get();
-    const mode = s.view;
+    const mode = pv.get().view;
     if (mode === 'details') return { mode, cols: 1, w: 0, h: rowHeight(), pad: 0 };
     const avail = Math.max(1, scroller.clientWidth - PAD * 2);
     const minW = mode === 'tiles' ? 250 : mode === 'photos' ? 150 + s.fontSize * 3 : 96 + s.fontSize;
@@ -120,10 +146,75 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
     return { mode, cols, w, h, pad: PAD };
   };
 
-  const cellPos = (i: number): { x: number; y: number } => ({
-    x: L.pad + (i % L.cols) * L.w,
-    y: L.pad + Math.floor(i / L.cols) * L.h,
-  });
+  /** Lay out rows: items in rows of L.cols, each group under its header. */
+  const buildRows = (): void => {
+    const n = view.length;
+    const headH = L.mode === 'details' ? Math.max(26, L.h + 6) : 34;
+    scroller.style.setProperty('--grp-h', `${headH - 2}px`);
+    const max = (groups?.length ?? 0) + Math.ceil(n / L.cols) + (groups?.length ?? 0);
+    rowY = new Float64Array(max);
+    rowH = new Float64Array(max);
+    rowStart = new Int32Array(max);
+    rowEnd = new Int32Array(max);
+    rowGroup = new Int32Array(max);
+    itemRow = new Int32Array(n);
+    let r = 0;
+    let y = L.pad;
+    const push = (start: number, end: number, g: number, hh: number): void => {
+      rowY[r] = y;
+      rowH[r] = hh;
+      rowStart[r] = start;
+      rowEnd[r] = end;
+      rowGroup[r] = g;
+      if (g < 0) for (let i = start; i < end; i++) itemRow[i] = r;
+      r++;
+      y += hh;
+    };
+    const items = (start: number, end: number): void => {
+      for (let i = start; i < end; i += L.cols) push(i, Math.min(i + L.cols, end), -1, L.h);
+    };
+    if (!groups) items(0, n);
+    else
+      groups.forEach((g, gi) => {
+        push(g.start, g.end, gi, headH);
+        items(g.start, g.end);
+      });
+    rowCount = r;
+    contentH = y + L.pad;
+  };
+
+  /** The first row whose bottom is below `y`. */
+  const rowAt = (y: number): number => {
+    let lo = 0;
+    let hi = rowCount - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rowY[mid] + rowH[mid] <= y) lo = mid + 1;
+      else hi = mid;
+    }
+    return Math.max(0, lo);
+  };
+
+  const cellPos = (i: number): { x: number; y: number } => {
+    const r = itemRow[i] ?? 0;
+    return { x: L.pad + (i - rowStart[r]) * L.w, y: rowY[r] ?? L.pad };
+  };
+
+  /** Details: the grid template for Name plus the shown columns. */
+  const applyColumns = (): void => {
+    const width = scroller.clientWidth || host.clientWidth;
+    const next = L.mode === 'details' ? fitColumns(pv.get().cols, width - 24) : [];
+    const changed = next.join() !== shownCols.join();
+    shownCols = next;
+    host.style.setProperty('--grid', [`minmax(${NAME_MIN - 24}px, 1fr)`, ...shownCols.map((k) => `${COLS[k].w}px`)].join(' '));
+    // Wider than the pane: the rows and the header scroll sideways together.
+    host.style.setProperty('--minw', `${columnsWidth(shownCols) + 8}px`);
+    if (changed) {
+      for (const it of pool) it.remove();
+      pool = [];
+    }
+    if (L.mode === 'details') paintHeader();
+  };
 
   /** Re-measure; rebuild the DOM pool when the view mode changes. */
   const relayout = (): void => {
@@ -137,27 +228,41 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
       head.hidden = L.mode !== 'details';
       endRename(false);
     }
+    applyColumns();
     scroller.style.setProperty('--iw', `${L.w}px`);
     scroller.style.setProperty('--ih', `${L.h}px`);
-    spacer.style.height = `${Math.ceil(view.length / L.cols) * L.h + L.pad * 2}px`;
+    buildRows();
+    spacer.style.height = `${contentH}px`;
     render();
   };
 
-  // ── Sorting ─────────────────────────────────────────────────────────────────
+  // ── Sorting and grouping ────────────────────────────────────────────────────
 
   const sortEntries = (list: Entry[]): Entry[] => {
-    const { key, asc } = sortBy.get();
-    const dir = asc ? 1 : -1;
-    const cmp: Record<SortKey, (a: Entry, b: Entry) => number> = {
-      name: (a, b) => collator.compare(a.name, b.name),
-      modified: (a, b) => a.modified - b.modified,
-      size: (a, b) => a.size - b.size,
-      type: (a, b) => collator.compare(a.ext, b.ext) || collator.compare(a.name, b.name),
-    };
-    return [...list].sort((a, b) => {
-      if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
-      return cmp[key](a, b) * dir || collator.compare(a.name, b.name);
+    const { sort, group } = pv.get();
+    const cmp = comparator(sort);
+    const g = grouper(group, sort);
+    if (!g) {
+      groups = null;
+      return [...list].sort((a, b) => (a.is_dir !== b.is_dir ? (a.is_dir ? -1 : 1) : cmp(a, b)));
+    }
+    const of = new Map<Entry, { rank: number; label: string }>();
+    for (const e of list) of.set(e, g.of(e));
+    const out = [...list].sort((a, b) => {
+      const ga = of.get(a)!;
+      const gb = of.get(b)!;
+      if (ga.rank !== gb.rank) return ga.rank - gb.rank;
+      if (ga.label !== gb.label) return collator.compare(ga.label, gb.label) * g.labelDir || (ga.label < gb.label ? -1 : 1);
+      return a.is_dir !== b.is_dir ? (a.is_dir ? -1 : 1) : cmp(a, b);
     });
+    groups = [];
+    out.forEach((e, i) => {
+      const label = of.get(e)!.label;
+      const last = groups![groups!.length - 1];
+      if (last && last.label === label && last.end === i) last.end = i + 1;
+      else groups!.push({ label, start: i, end: i + 1 });
+    });
+    return out;
   };
 
   // ── Filter (type to keep only matching names) ───────────────────────────────
@@ -213,6 +318,7 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
 
   const rebuildView = (): void => {
     const all = entries.get();
+    if (needsMeta(pv.get().sort)) wantMeta(all);
     view = sortEntries(filterText ? all.filter((e) => e.name.toLowerCase().includes(filterText)) : all);
     if (filterCount) filterCount.textContent = filterText ? `${view.length} of ${all.length}` : '';
     indexOf = new Map(view.map((e, i) => [e.path, i]));
@@ -228,10 +334,8 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
     const nm = h('span', { class: 'name' });
     let el: Item;
     if (L.mode === 'details') {
-      const a = h('div', { class: 'c c-date' });
-      const b = h('div', { class: 'c c-type' });
-      const c = h('div', { class: 'c c-size' });
-      el = Object.assign(h('div', { class: 'row', role: 'row' }, h('div', { class: 'c c-name' }, ico, nm), a, b, c), { ico, nm, a, b, c });
+      const cells = shownCols.map((k) => h('div', { class: `c c-${k}${COLS[k].right ? ' c-right' : ''}`, role: 'gridcell' }));
+      el = Object.assign(h('div', { class: 'row', role: 'row' }, h('div', { class: 'c c-name', role: 'gridcell' }, ico, nm), ...cells), { ico, nm, cells });
     } else if (L.mode === 'tiles') {
       const a = h('span', { class: 'sub' });
       const b = h('span', { class: 'sub' });
@@ -289,9 +393,10 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
     }
     el.nm.textContent = displayName(e);
     if (L.mode === 'details') {
-      el.a!.textContent = formatDate(e.modified);
-      el.b!.textContent = typeLabel(e.is_dir, e.ext);
-      el.c!.textContent = e.is_dir ? '' : formatSize(e.size);
+      shownCols.forEach((k, j) => {
+        const t = COLS[k].text(e);
+        if (el.cells![j].textContent !== t) el.cells![j].textContent = t;
+      });
     } else if (L.mode === 'tiles') {
       el.a!.textContent = typeLabel(e.is_dir, e.ext);
       el.b!.textContent = e.is_dir ? formatDate(e.modified) : formatSize(e.size);
@@ -300,31 +405,96 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
     el.hidden = false;
   };
 
+  /** A group header row (pooled like items). */
+  const fillHead = (k: number, gi: number, y: number): void => {
+    let el = heads[k];
+    if (!el) {
+      el = h('div', { class: 'grp-head', role: 'row' }, h('span', { class: 'grp-name' }), h('span', { class: 'grp-count' }));
+      rowsHost.append(el);
+      heads[k] = el;
+    }
+    const g = groups![gi];
+    el.style.transform = `translate(0, ${y}px)`;
+    el.dataset.g = String(gi);
+    (el.firstChild as HTMLElement).textContent = g.label;
+    (el.lastChild as HTMLElement).textContent = String(g.end - g.start);
+    el.title = `${g.label}: ${g.end - g.start} — click to select this group`;
+    el.hidden = false;
+  };
+
   const render = (): void => {
     if (!scroller) return;
     const buffer = L.mode === 'details' ? 8 : 2;
-    const rowsTotal = Math.ceil(view.length / L.cols);
-    const firstRow = Math.max(0, Math.floor((scroller.scrollTop - L.pad) / L.h) - buffer);
-    const lastRow = Math.min(rowsTotal, Math.ceil((scroller.scrollTop + scroller.clientHeight) / L.h) + buffer);
-    const first = firstRow * L.cols;
-    const last = Math.min(view.length, lastRow * L.cols);
-    const need = Math.max(0, last - first);
-    while (pool.length < need) pool.push(makeItem());
+    const top = scroller.scrollTop;
+    const bottom = top + scroller.clientHeight;
+    let r0 = Math.max(0, rowAt(top) - buffer);
+    let r1 = r0;
+    while (r1 < rowCount && rowY[r1] < bottom) r1++;
+    r1 = Math.min(rowCount, r1 + buffer);
+    if (!rowCount) r0 = r1 = 0;
     const sel = selection.get();
     const clip = clipboard.get();
     const cutSet = new Set(clip?.cut ? clip.paths : []);
-    for (let k = 0; k < pool.length; k++) {
-      const i = first + k;
-      if (k < need && i < view.length) fillItem(pool[k], view[i], i, sel, cutSet);
-      else pool[k].hidden = true;
+    let k = 0;
+    let hk = 0;
+    const shown: Entry[] = [];
+    for (let r = r0; r < r1; r++) {
+      if (rowGroup[r] >= 0) {
+        fillHead(hk++, rowGroup[r], rowY[r]);
+        continue;
+      }
+      for (let i = rowStart[r]; i < rowEnd[r]; i++) {
+        if (k >= pool.length) pool.push(makeItem());
+        fillItem(pool[k++], view[i], i, sel, cutSet);
+        shown.push(view[i]);
+      }
     }
+    for (; k < pool.length; k++) pool[k].hidden = true;
+    for (; hk < heads.length; hk++) heads[hk].hidden = true;
+    // Metadata for the extra columns on screen (read in Rust, then drawn).
+    if (L.mode === 'details' && shownCols.some((c) => COLS[c].meta)) wantMeta(shown);
     positionRenameBox();
   };
 
   const scrollToIndex = (i: number): void => {
     const top = cellPos(i).y;
-    if (top < scroller.scrollTop + L.pad) scroller.scrollTop = top - L.pad;
+    // Keep the group header in view when moving to a group's first row.
+    const r = itemRow[i];
+    const lead = r > 0 && rowGroup[r - 1] >= 0 ? rowH[r - 1] : 0;
+    if (top - lead < scroller.scrollTop + L.pad) scroller.scrollTop = top - lead - L.pad;
     else if (top + L.h > scroller.scrollTop + scroller.clientHeight) scroller.scrollTop = top + L.h + L.pad - scroller.clientHeight;
+  };
+
+  /** Item row `r`'s neighbour `step` item rows away (header rows skipped), clamped. */
+  const itemRowFrom = (r: number, step: number): number => {
+    let left = Math.abs(step);
+    const dir = Math.sign(step);
+    let at = r;
+    while (left > 0) {
+      let n = at + dir;
+      while (n >= 0 && n < rowCount && rowGroup[n] >= 0) n += dir;
+      if (n < 0 || n >= rowCount) break;
+      at = n;
+      left--;
+    }
+    return at;
+  };
+
+  /** The item `rows` item rows above/below `i`, in the same column where possible. */
+  const vertical = (i: number, rows: number): number => {
+    const r = itemRow[i];
+    const col = i - rowStart[r];
+    const t = itemRowFrom(r, rows);
+    if (t === r) return rows > 0 ? rowEnd[r] - 1 : rowStart[r];
+    return Math.min(rowStart[t] + col, rowEnd[t] - 1);
+  };
+
+  const selectRange = (start: number, end: number, add: boolean): void => {
+    const s2 = add ? new Set(selection.get()) : new Set<string>();
+    for (let i = start; i < end; i++) s2.add(view[i].path);
+    anchor = start;
+    cursor = start;
+    selection.set(s2);
   };
 
   // ── Selection ───────────────────────────────────────────────────────────────
@@ -375,8 +545,6 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
     gesture.moved = true;
     Object.assign(band.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${hgt}px` });
     band.hidden = false;
-    const r0 = Math.max(0, Math.floor((y - L.pad) / L.h));
-    const r1 = Math.floor((y + hgt - L.pad) / L.h);
     let c0 = 0;
     let c1 = 0;
     if (L.cols > 1) {
@@ -384,10 +552,11 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
       c1 = Math.min(L.cols - 1, Math.floor((x + w - L.pad) / L.w));
     }
     const s = new Set(gesture.base);
-    for (let r = r0; r <= r1; r++) {
+    for (let r = rowAt(y); r < rowCount && rowY[r] < y + hgt; r++) {
+      if (rowGroup[r] >= 0) continue;
       for (let c = c0; c <= c1; c++) {
-        const i = r * L.cols + c;
-        if (i >= 0 && i < view.length) s.add(view[i].path);
+        const i = rowStart[r] + c;
+        if (i < rowEnd[r]) s.add(view[i].path);
       }
     }
     selection.set(s);
@@ -396,8 +565,9 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
   const dropTargetAt = (x: number, y: number): HTMLElement | null => {
     const el = document.elementFromPoint(x, y);
     // A folder, or the other pane's empty space (its own folder).
-    const row = el?.closest<HTMLElement>('.row[data-dir="1"], .tree-row[data-dir="1"], .crumb[data-path], .tab[data-path], .list-body[data-path]');
+    const row = el?.closest<HTMLElement>('.row[data-dir="1"], .tree-row[data-dir="1"], .crumb[data-path], .tab[data-path], .list-body[data-path], .shelf-btn');
     if (!row || row === scroller) return null;
+    if (row.classList.contains('shelf-btn')) return row;
     if (row.classList.contains('list-body') && samePath(row.dataset.path ?? '', cwd.get())) return null; // same folder
     const path = row.dataset.path ?? '';
     if (selection.get().has(path)) return null; // can't drop onto itself
@@ -421,7 +591,10 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
     if (g?.kind === 'item') {
       g.ghost?.remove();
       g.target?.classList.remove('drop');
-      if (g.dragging && g.target && !cancelled) {
+      if (g.dragging && g.target?.classList.contains('shelf-btn') && !cancelled) {
+        const sel = selection.get();
+        addToShelf(view.filter((x) => sel.has(x.path)).map((x) => ({ path: x.path, is_dir: x.is_dir })));
+      } else if (g.dragging && g.target && !cancelled) {
         const dest = g.target.dataset.path ?? treeFolderAt(g.target);
         if (dest) void moveOrCopy([...selection.get()], dest, !(e.ctrlKey || e.metaKey));
       }
@@ -518,8 +691,8 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
 
   const onKey = (e: KeyboardEvent): void => {
     const ctrl = e.ctrlKey || e.metaKey;
-    const cols = L.cols;
     const pageRows = Math.max(1, Math.floor(scroller.clientHeight / L.h) - 1);
+    const from = cursor < 0 ? 0 : cursor;
     const k = e.key;
     const grid = L.mode !== 'details';
     if (k === 'ContextMenu' || (k === 'F10' && e.shiftKey)) {
@@ -532,12 +705,12 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
       markKeyboardMenu();
       return ctxHandler(new MouseEvent('contextmenu', { clientX: r.left + 24, clientY: row ? r.bottom : r.top + 8 }), entry);
     }
-    if (k === 'ArrowDown') setCursor(cursor < 0 ? 0 : cursor + cols, e.shiftKey);
-    else if (k === 'ArrowUp') setCursor(cursor < 0 ? 0 : cursor - cols, e.shiftKey);
+    if (k === 'ArrowDown') setCursor(cursor < 0 ? 0 : vertical(from, 1), e.shiftKey);
+    else if (k === 'ArrowUp') setCursor(cursor < 0 ? 0 : vertical(from, -1), e.shiftKey);
     else if (grid && k === 'ArrowRight') setCursor(cursor + 1, e.shiftKey);
     else if (grid && k === 'ArrowLeft') setCursor(Math.max(0, cursor - 1), e.shiftKey);
-    else if (k === 'PageDown') setCursor(cursor + pageRows * cols, e.shiftKey);
-    else if (k === 'PageUp') setCursor(cursor - pageRows * cols, e.shiftKey);
+    else if (k === 'PageDown' && view.length) setCursor(vertical(from, pageRows), e.shiftKey);
+    else if (k === 'PageUp' && view.length) setCursor(vertical(from, -pageRows), e.shiftKey);
     else if (k === 'Home') setCursor(0, e.shiftKey);
     else if (k === 'End') setCursor(view.length - 1, e.shiftKey);
     else if (k === ' ' && ctrl && cursor >= 0 && settings.get().ctrlSpace === 'select') setCursor(cursor, false, true);
@@ -574,30 +747,47 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
 
   // ── Column header ───────────────────────────────────────────────────────────
 
-  const header = (): HTMLElement => {
-    const cols: [SortKey, string, string][] = [
-      ['name', 'Name', 'c-name'],
-      ['modified', 'Modified', 'c-date'],
-      ['type', 'Type', 'c-type'],
-      ['size', 'Size', 'c-size'],
-    ];
-    const el = h('div', { class: 'list-head', role: 'row' });
-    const paint = (): void => {
-      clear(el);
-      const { key, asc } = sortBy.get();
-      for (const [k, label, cls] of cols) {
-        const b = h('button', { class: `c ${cls}${k === key ? ' sorted' : ''}`, role: 'columnheader' }, label + (k === key ? (asc ? ' ▲' : ' ▼') : ''));
-        on(b, 'click', () => {
-          const cur = sortBy.get();
-          sortBy.set({ key: k, asc: cur.key === k ? !cur.asc : true });
-        });
-        el.append(b);
-      }
-    };
-    paint();
-    sortBy.sub(paint);
-    return el;
+  const headEl = h('div', { class: 'list-head', role: 'row' });
+
+  /** Click: sort by this column (again: reverse). Shift+click: add it as the next key (again: reverse, then remove). */
+  const sortClick = (k: ColKey, add: boolean): void => {
+    const sort = pv.get().sort;
+    const first = !['modified', 'created', 'taken', 'size', 'dims', 'duration'].includes(k);
+    const at = sort.findIndex((r) => r.key === k);
+    let next = sort.map((r) => ({ ...r }));
+    if (!add) next = at === 0 ? [{ key: k, asc: !sort[0].asc }] : [{ key: k, asc: first }];
+    else if (at < 0) next = [...next.slice(0, 2), { key: k, asc: first }];
+    else if (at === 0 || next[at].asc === first) next[at].asc = !next[at].asc;
+    else next.splice(at, 1);
+    setViewState({ sort: next }, idx);
   };
+
+  const chooseColumns = (x?: number, y?: number): void => {
+    const cols = pv.get().cols;
+    const r = headEl.getBoundingClientRect();
+    const toggle = (k: ColKey): void => setViewState({ cols: cols.includes(k) ? cols.filter((c) => c !== k) : COL_ORDER.filter((c) => c === k || cols.includes(c)) }, idx);
+    openMenu(x ?? r.left + 40, y ?? r.bottom, [
+      ...COL_ORDER.map((k) => ({ label: `${cols.includes(k) ? '✓' : ' '}  ${COLS[k].label}`, run: () => toggle(k) })),
+      'sep',
+      { label: 'Default columns', run: () => setViewState({ cols: [...settings.get().viewCols] }, idx) },
+    ]);
+  };
+
+  const paintHeader = (): void => {
+    clear(headEl);
+    const sort = pv.get().sort;
+    for (const k of ['name' as ColKey, ...shownCols]) {
+      const at = sort.findIndex((r) => r.key === k);
+      const mark = at < 0 ? '' : `${sort[at].asc ? ' ▲' : ' ▼'}${sort.length > 1 ? at + 1 : ''}`;
+      const b = h('button', { class: `c c-${k}${COLS[k].right ? ' c-right' : ''}${at >= 0 ? ' sorted' : ''}`, role: 'columnheader', title: `Sort by ${COLS[k].label.toLowerCase()} (Shift+click: then by)`, 'aria-sort': at === 0 ? (sort[0].asc ? 'ascending' : 'descending') : 'none' }, COLS[k].label + mark);
+      on(b, 'click', (e) => sortClick(k, e.shiftKey));
+      headEl.append(b);
+    }
+  };
+  on(headEl, 'contextmenu', (e) => {
+    e.preventDefault();
+    chooseColumns(e.clientX, e.clientY);
+  });
 
   // ── Build ───────────────────────────────────────────────────────────────────
 
@@ -609,7 +799,7 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
   emptyMsg.hidden = true;
   rowsHost.append(band);
   scroller = h('div', { class: 'list-body', tabindex: '0', role: 'grid', 'aria-label': 'Files', 'aria-multiselectable': 'true' }, spacer, rowsHost, emptyMsg);
-  head = header();
+  head = h('div', { class: 'list-head-wrap' }, headEl);
   host.append(buildFilter(), head, scroller);
   // A new folder starts unfiltered.
   let lastDir = cwd.get();
@@ -623,18 +813,34 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
     }
   });
 
-  on(scroller, 'scroll', () => requestAnimationFrame(render), { passive: true });
+  on(
+    scroller,
+    'scroll',
+    () => {
+      headEl.style.transform = scroller.scrollLeft ? `translateX(${-scroller.scrollLeft}px)` : '';
+      requestAnimationFrame(render);
+    },
+    { passive: true },
+  );
   let lastWidth = 0;
   new ResizeObserver(() => {
-    // Column count depends on width; Details only needs a re-render.
-    if (L.mode !== 'details' && scroller.clientWidth !== lastWidth) relayout();
-    else render();
+    // Column count depends on width; Details may show more or fewer columns.
+    if (scroller.clientWidth === lastWidth) render();
+    else if (L.mode !== 'details') relayout();
+    else (applyColumns(), render());
     lastWidth = scroller.clientWidth;
   }).observe(scroller);
 
   on(scroller, 'pointerdown', (e) => {
     if (e.button !== 0 || (e.target as HTMLElement).closest('.rename-box')) return;
     scroller.focus({ preventScroll: true });
+    const gh = (e.target as HTMLElement).closest<HTMLElement>('.grp-head');
+    if (gh && groups) {
+      // A group header selects its group (Ctrl adds it).
+      const g = groups[Number(gh.dataset.g)];
+      if (g) selectRange(g.start, g.end, e.ctrlKey || e.metaKey);
+      return render();
+    }
     const row = rowFromEvent(e);
     const grabbable = L.mode === 'details' ? (e.target as HTMLElement).closest('.c-name .ico, .c-name .name') : row;
     const ctrl = e.ctrlKey || e.metaKey;
@@ -707,8 +913,8 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
       if (!e.ctrlKey) return;
       e.preventDefault();
       const order: ViewMode[] = ['details', 'tiles', 'icons', 'photos'];
-      const i = order.indexOf(settings.get().view) + (e.deltaY < 0 ? 1 : -1);
-      if (i >= 0 && i < order.length) ui.setView(order[i]);
+      const i = order.indexOf(pv.get().view) + (e.deltaY < 0 ? 1 : -1);
+      if (i >= 0 && i < order.length) setViewState({ view: order[i] }, idx);
     },
     { passive: false },
   );
@@ -741,7 +947,10 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
     }
     rebuildView();
   });
-  sortBy.sub(rebuildView);
+  pv.sub(rebuildView);
+  // New metadata or folder sizes: re-sort only when the order depends on them.
+  metaTick.sub(() => (needsMeta(pv.get().sort) ? rebuildView() : render()));
+  sizeTick.sub(() => (pv.get().sort.some((r) => r.key === 'size') ? rebuildView() : render()));
   selection.sub(render);
   clipboard.sub(render);
   settings.sub(rebuildView);
@@ -775,6 +984,11 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
       marks = m;
       render();
     },
+    selectGroup: () => {
+      const g = groups?.find((x) => cursor >= x.start && cursor < x.end);
+      if (g) selectRange(g.start, g.end, false);
+    },
+    chooseColumns: () => chooseColumns(),
   };
 };
 

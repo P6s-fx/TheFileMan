@@ -17,6 +17,8 @@ pub struct Entry {
     pub size: u64,
     /// Modified time, milliseconds since the Unix epoch.
     pub modified: i64,
+    /// Created time, milliseconds since the Unix epoch (0 when the system doesn't say).
+    pub created: i64,
     pub ext: String,
     pub hidden: bool,
 }
@@ -82,6 +84,7 @@ fn entry_from_meta(path: &Path, meta: &fs::Metadata) -> Entry {
         is_dir,
         size: if is_dir { 0 } else { meta.len() },
         modified: mtime_ms(meta),
+        created: meta.created().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64).unwrap_or(0),
         path: to_string(path),
         name,
     }

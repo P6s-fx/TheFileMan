@@ -2,13 +2,13 @@
 // documents, from one box. Snippet highlights arrive as byte ranges and are
 // rendered with textContent (never HTML).
 import { api, errText, type ContentHit, type NameHit } from './api';
-import { navigate, openEntry, ui } from './actions';
+import { openEntry, revealInList, ui } from './actions';
 import { openMenu } from './menu';
 import { toast } from './dialogs';
 import { baseName, formatDate, h, on, parentOf } from './dom';
 import { fileKind, icon } from './icons';
 import { cwd } from './store';
-import { indexStatus } from './indexpanel';
+import { indexStatus } from './indexstate';
 
 const DEBOUNCE_MS = 60;
 
@@ -31,13 +31,6 @@ const snippetNode = (text: string, ranges: [number, number][]): HTMLElement => {
   }
   out.append(dec.decode(bytes.slice(at)));
   return out;
-};
-
-/** Show `path` in the file list: open its folder and select it. */
-export const revealInList = async (path: string): Promise<void> => {
-  const parent = parentOf(path);
-  if (!parent) return;
-  if (await navigate(parent)) ui.selectInList(path);
 };
 
 const copyText = async (text: string): Promise<void> => {

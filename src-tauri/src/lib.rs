@@ -15,6 +15,7 @@ mod indexer;
 mod jobs;
 mod lockers;
 mod mcp;
+mod meta;
 mod names;
 mod netprobe;
 mod organise;
@@ -179,6 +180,53 @@ async fn dir_size(jobs: State<'_, SizeJobs>, id: u32, path: String, on_progress:
         return Err("Cancelled".into());
     }
     res
+}
+
+/// Folder sizes in the list (A11.5): every folder in `paths` counted (several at
+/// once), each sent on `on_each` when done. Cancel with `dir_size_cancel(id)`.
+#[tauri::command]
+async fn dir_sizes(jobs: State<'_, SizeJobs>, id: u32, paths: Vec<String>, on_each: tauri::ipc::Channel<(String, fsops::DirSize)>) -> Res<()> {
+    if paths.len() > 20_000 {
+        return Err("Too many folders".into());
+    }
+    abs_all(&paths)?;
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    jobs.0.lock().insert(id, cancel.clone());
+    let c2 = cancel.clone();
+    let res = blocking(move || {
+        use rayon::prelude::*;
+        paths.par_iter().for_each(|p| {
+            if c2.load(std::sync::atomic::Ordering::Relaxed) || !Path::new(p).is_dir() {
+                return;
+            }
+            let acc = fsops::SizeCounter::default();
+            fsops::dir_size(Path::new(p), &acc, &c2);
+            if !c2.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = on_each.send((p.clone(), acc.get()));
+            }
+        });
+        Ok(())
+    })
+    .await;
+    jobs.0.lock().remove(&id);
+    res
+}
+
+/// Is this folder on another computer? (Automatic folder sizes skip those.)
+#[tauri::command]
+fn is_remote(path: String) -> Res<bool> {
+    abs(&path)?;
+    Ok(netprobe::is_remote(&path))
+}
+
+/// Metadata for the extra Details columns (A11.4), for up to 500 files at a time.
+#[tauri::command]
+async fn meta_read(paths: Vec<String>) -> Res<Vec<meta::Meta>> {
+    if paths.len() > 500 {
+        return Err("Too many files".into());
+    }
+    abs_all(&paths)?;
+    blocking(move || Ok(meta::read_many(&paths))).await
 }
 
 /// A file checksum for Properties. Cancel with `dir_size_cancel(id)`.
@@ -953,6 +1001,9 @@ pub fn run() {
             rename_batch,
             dir_size,
             dir_size_cancel,
+            dir_sizes,
+            is_remote,
+            meta_read,
             file_hash,
             delete,
             xfer_clashes,

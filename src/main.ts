@@ -33,20 +33,22 @@ import {
 import { toast } from './dialogs';
 import { clear, formatSize, h, on, samePath, sep } from './dom';
 import { icon } from './icons';
-import { isDraggingOut, listFolderAt, onListContext, viewEntries } from './list';
-import { buildPanes, comparePanes, isDual, openSecond, sameFolderInOther, swapPanes, toggleDual, toOtherPane } from './dual';
+import { isDraggingOut, listFolderAt, listOf, onListContext, viewEntries } from './list';
+import { buildPanes, comparePanes, isDual, openSecond, toggleDual, toOtherPane } from './dual';
 import { buildJobs, compressPaths, extractArchive, extractTo, isArchive, resumeTransfer } from './jobs';
 import { closeMenu, openMenu, type MenuItem } from './menu';
 import { buildRightPanel } from './rightpanel';
-import { indexMenuItem, indexProgress, indexStatus } from './indexpanel';
-import { clipboard, cwd, entries, history, osClip, panes, selection, settings, sortBy, updateSettings, type PaneId, type SortKey, type ViewMode } from './store';
+import { indexMenuItem, indexProgress, indexStatus, watchIndex } from './indexstate';
+import { activePane, clipboard, cwd, entries, history, osClip, panes, selection, settings, updateSettings, viewState, type ColKey, type GroupKey, type PaneId, type ViewMode } from './store';
+import { hasOwnView, initViews, makeDefaultView, resetFolderView, setViewState } from './views';
+import { GROUPS } from './columns';
+import { countFolderSizes, dropFolderSizes, initFolderSizes } from './meta';
+import { addToShelf, shelf } from './shelfstate';
 import { onDragDrop, win } from './win';
 import { buildTitlebar } from './window';
 import { editorItems, loadEditors, openInEditor, preferredEditor } from './editors';
-import { buildTabs, closeOtherTabs, closeTab, cycleTab, initTabs, newTab, reopenClosedTab, tabByNumber, togglePinTab } from './tabs';
-import { buildTerminal, openTerminal, toggleTerminal } from './terminal';
+import { buildTabs, closeTab, cycleTab, initTabs, newTab, reopenClosedTab, tabByNumber } from './tabs';
 import { initTheme } from './theme';
-import type { Cmd } from './palette';
 import { buildTree, onTreeContext, pinItems, refreshTreeNode, togglePin } from './tree';
 
 let isWindows = true;
@@ -58,6 +60,14 @@ const openViewer = (e: Entry, list: Entry[]): void =>
     m.openViewer(e, list);
   });
 let rp: ReturnType<typeof buildRightPanel>;
+
+// The terminal panel (and xterm) load the first time a terminal is asked for.
+let termHost: HTMLElement;
+let termMod: Promise<typeof import('./terminal')> | null = null;
+const term = (): Promise<typeof import('./terminal')> =>
+  (termMod ??= import('./terminal').then((m) => (m.buildTerminal(termHost, () => cwd.get()), m)));
+const toggleTerminal = (dir: string): void => void term().then((m) => m.toggleTerminal(dir));
+const openTerminal = (dir: string, shell?: string, run?: string): Promise<void> => term().then((m) => m.openTerminal(dir, shell, run));
 const openSettings = (section?: string): void => void import('./settings').then((m) => m.openSettings(section));
 const organiser = () => import('./organise');
 const sortingHistory = (): void => void organiser().then((m) => m.moveHistory());
@@ -68,7 +78,8 @@ const batchRename = (): void => {
   void import('./rename').then((m) => m.batchRename(items));
 };
 /** Ctrl+Shift+P (commands) and Ctrl+P (recent files). */
-const palette = (commands: boolean): void => void import('./palette').then((m) => m.openPalette(commandList, commands));
+const palette = (commands: boolean): void =>
+  void Promise.all([import('./palette'), import('./commands')]).then(([p, c]) => p.openPalette(() => c.commandList(paletteCtx()), commands));
 
 // ── Toolbar + breadcrumb ────────────────────────────────────────────────────
 
@@ -193,25 +204,54 @@ const VIEWS: [ViewMode, string, string, string][] = [
   ['photos', 'Photos', 'v-photos', 'Ctrl+Shift+3'],
 ];
 
-const setView = (v: ViewMode): void => updateSettings({ view: v });
+const setView = (v: ViewMode): void => setViewState({ view: v });
+
+const SORTS: [ColKey, string][] = [
+  ['name', 'name'],
+  ['modified', 'date modified'],
+  ['type', 'type'],
+  ['size', 'size'],
+  ['created', 'date created'],
+  ['taken', 'date taken'],
+  ['dims', 'dimensions'],
+  ['duration', 'duration'],
+];
+/** Sort by `key` alone (or, with `then`, add it as the next key). */
+const sortBy = (key: ColKey, then = false): void => {
+  const cur = viewState.get().sort;
+  const asc = !['modified', 'created', 'taken', 'size', 'dims', 'duration'].includes(key);
+  if (!then) return setViewState({ sort: [{ key, asc: cur[0]?.key === key ? cur[0].asc : asc }] });
+  if (cur.some((r) => r.key === key)) return;
+  setViewState({ sort: [...cur.slice(0, 2), { key, asc }] });
+};
+const reverseSort = (): void => setViewState({ sort: viewState.get().sort.map((r, i) => (i === 0 ? { ...r, asc: !r.asc } : r)) });
+const groupBy = (g: GroupKey): void => setViewState({ group: g });
+const activeList = () => listOf(activePane.get());
+const folderSizes = (): void => countFolderSizes(activePane.get());
+/** Shelf (A11.6): add the selection; the panel loads on first use. */
+const shelfAdd = (): void => {
+  const sel = selectedEntries();
+  if (!sel.length) return toast('Select files or folders to add to the Shelf.');
+  addToShelf(sel.map((e) => ({ path: e.path, is_dir: e.is_dir })));
+};
+const shelfToggle = (): void => void import('./shelf').then((m) => m.toggleShelf(document.querySelector<HTMLElement>('.shelf-btn')));
 
 const viewMenu = (x: number, y: number): void => {
-  const cur = settings.get().view;
-  const sort = sortBy.get();
-  const mark = (on_: boolean, label: string): string => `${on_ ? '✓' : ' '}  ${label}`;
-  const sorts: [SortKey, string][] = [
-    ['name', 'Name'],
-    ['modified', 'Date modified'],
-    ['type', 'Type'],
-    ['size', 'Size'],
-  ];
+  const v = viewState.get();
+  const lead = v.sort[0];
+  const mark = (on_: boolean, label: string): string => `${on_ ? '✓' : ' '}  ${label}`;
   openMenu(x, y, [
-    ...VIEWS.map(([v, label, , keys]) => ({ label: mark(cur === v, label), keys, run: () => setView(v) })),
+    ...VIEWS.map(([m, label, , keys]) => ({ label: mark(v.view === m, label), keys, run: () => setView(m) })),
     'sep',
-    ...sorts.map(([k, label]) => ({ label: mark(sort.key === k, `Sort by ${label.toLowerCase()}`), run: () => sortBy.set({ key: k, asc: sort.key === k ? sort.asc : true }) })),
+    ...SORTS.slice(0, 4).map(([k, label]) => ({ label: mark(lead?.key === k, `Sort by ${label}`), run: () => sortBy(k) })),
+    { label: mark(!!lead && !lead.asc, 'Descending'), run: reverseSort },
     'sep',
-    { label: mark(sort.asc, 'Ascending'), run: () => sortBy.set({ ...sort, asc: true }) },
-    { label: mark(!sort.asc, 'Descending'), run: () => sortBy.set({ ...sort, asc: false }) },
+    ...GROUPS.map(([g, label]) => ({ label: mark(v.group === g, g === 'none' ? 'No groups' : `Group by ${label.toLowerCase()}`), run: () => groupBy(g) })),
+    'sep',
+    ...(v.view === 'details' ? [{ label: 'Columns…', run: () => activeList()?.chooseColumns() }] : []),
+    { label: 'Calculate folder sizes', keys: 'Ctrl+Shift+B', run: folderSizes },
+    { label: 'Make this the default view', run: makeDefaultView },
+    ...(hasOwnView(cwd.get()) ? [{ label: "Reset this folder's view", run: resetFolderView }] : []),
   ]);
 };
 
@@ -263,6 +303,7 @@ const listMenu = (e: MouseEvent, entry: { path: string; is_dir: boolean } | null
           : { label: 'Rename', keys: 'F2', run: () => ui.startRename(entry.path) },
         { label: 'Delete', keys: 'Delete', run: () => void deleteSel(false), danger: true },
         'sep',
+        { label: 'Add to Shelf', keys: 'Ctrl+Shift+S', run: shelfAdd },
         { label: 'Copy path', keys: 'Ctrl+Shift+C', run: () => void copyPaths() },
         { label: 'Copy name', run: () => void copyNames() },
         { label: isWindows ? 'Show in Explorer' : 'Show in system file manager', run: () => void reveal(entry.path) },
@@ -388,92 +429,48 @@ const buildStatus = (): HTMLElement => {
   entries.sub(paint);
   selection.sub(paint);
   clipboard.sub(paint);
-  return h('footer', { class: 'status' }, left, mid, buildJobs(), right);
+  // Shelf: count, click (or Ctrl+Alt+S) to open, drop items on it to add them.
+  const shelfBtn = h('button', { class: 'shelf-btn', title: 'Shelf (Ctrl+Alt+S): collect items from many folders, then copy or move them here. Drop items here to add them.' });
+  const paintShelf = (): void => {
+    const n = shelf.get().length;
+    shelfBtn.textContent = n ? `Shelf · ${n}` : 'Shelf';
+    shelfBtn.classList.toggle('full', n > 0);
+  };
+  paintShelf();
+  shelf.sub(paintShelf);
+  on(shelfBtn, 'click', shelfToggle);
+  return h('footer', { class: 'status' }, left, mid, buildJobs(), shelfBtn, right);
 };
 
 // ── Command palette ─────────────────────────────────────────────────────────
 
 let editCrumbs = (): void => {};
-const sortCmd = (key: SortKey, label: string): Cmd => ({ label: `Sort by ${label}`, run: () => sortBy.set({ key, asc: sortBy.get().key === key ? sortBy.get().asc : true }) });
 
-/** Everything the palette can run: built when it opens, so labels reflect the current state. */
-const commandList = (): Cmd[] => {
-  const dir = cwd.get();
-  const sel = selectedEntries();
-  const one = sel.length === 1 ? sel[0] : null;
-  const s = settings.get();
-  const panel = (tab: 'index' | 'search' | 'chat') => (): void => (updateSettings({ rightOpen: true }), rp.focusTab(tab));
-  const ed = preferredEditor();
-  return [
-    { label: 'Recent files', keys: 'Ctrl+P', run: () => palette(false) },
-    { label: 'Search', keys: 'Ctrl+F', run: () => (updateSettings({ rightOpen: true }), rp.focusSearch()) },
-    { label: 'Go back', keys: 'Alt+←', run: goBack },
-    { label: 'Go forward', keys: 'Alt+→', run: goForward },
-    { label: 'Go up one folder', keys: 'Alt+↑', run: goUp },
-    { label: 'Type a path (address bar)', keys: 'Ctrl+L', run: () => editCrumbs() },
-    { label: 'Refresh', keys: 'F5', run: () => void refresh() },
-    { label: 'New folder', keys: 'Ctrl+Shift+N', run: () => void newFolder() },
-    { label: 'New text file', run: () => void newTextFile() },
-    { label: 'Cut', keys: 'Ctrl+X', run: () => copySel(true) },
-    { label: 'Copy', keys: 'Ctrl+C', run: () => copySel(false) },
-    { label: 'Paste', keys: 'Ctrl+V', run: () => void paste() },
-    { label: 'Select all', keys: 'Ctrl+A', run: selectAll },
-    { label: 'Filter this folder', keys: '/ or Ctrl+Shift+F', run: () => ui.filter() },
-    { label: sel.length > 1 ? `Rename ${sel.length} items…` : 'Rename', keys: 'F2', run: () => (sel.length > 1 ? batchRename() : one && ui.startRename(one.path)) },
-    { label: 'Undo last change', keys: 'Ctrl+Z', run: () => void undoLast() },
-    { label: 'Redo', keys: 'Ctrl+Y', run: () => void undoRedo(true) },
-    { label: 'History (undo / redo changes)…', run: () => showHistory(sortingHistory) },
-    { label: 'Delete (Recycle Bin)', keys: 'Delete', run: () => void deleteSel(false) },
-    { label: 'Delete permanently', keys: 'Shift+Delete', run: () => void deleteSel(true) },
-    { label: 'Copy path', keys: 'Ctrl+Shift+C', run: () => void copyPaths() },
-    { label: 'Copy name', run: () => void copyNames() },
-    { label: 'Compress selection to ZIP', run: () => void compressPaths(sel.map((e) => e.path)) },
-    ...(one && !one.is_dir && isArchive(one.path)
-      ? [
-          { label: 'Extract here', run: () => void extractArchive(one.path, null) },
-          { label: 'Extract to…', run: () => void extractTo(one.path) },
-        ]
-      : []),
-    ...(one?.is_dir ? [{ label: 'Open in new tab', run: () => newTab(one.path, false) }] : []),
-    indexMenuItem(one?.is_dir ? one.path : dir),
-    { label: 'Properties (folder size)', keys: 'Alt+Enter', run: () => void properties(one?.path ?? dir) },
-    { label: isWindows ? 'Show in Explorer' : 'Show in system file manager', run: () => void reveal(one?.path ?? dir) },
-    { label: 'Pin or unpin folder', keys: 'Ctrl+D', run: () => togglePin(one?.is_dir ? one.path : dir) },
-    { label: 'Show or hide the terminal', keys: 'Ctrl+`', run: () => toggleTerminal(dir) },
-    { label: 'Open in Terminal', run: () => terminalHere(dir) },
-    { label: `Launch AI CLI here (${s.aiCli})`, run: () => void openTerminal(dir, undefined, s.aiCli) },
-    ...(ed ? [{ label: `Open folder in ${ed.name}`, keys: 'Ctrl+Shift+E', run: () => openInEditor(ed.id, dir) }] : []),
-    { label: 'New tab', keys: 'Ctrl+T', run: () => newTab(dir) },
-    { label: 'Close tab', keys: 'Ctrl+W', run: () => closeTab() },
-    { label: 'Reopen closed tab', keys: 'Ctrl+Shift+T', run: reopenClosedTab },
-    { label: 'Pin or unpin this tab', run: () => togglePinTab() },
-    { label: 'Close other tabs', run: () => closeOtherTabs() },
-    { label: 'Save tabs as session…', run: () => void import('./sessions').then((m) => m.saveSession()) },
-    { label: 'Open saved session…', run: () => void import('./sessions').then((m) => m.openSession()) },
-    { label: s.dual ? 'Single pane' : 'Dual pane (two lists side by side)', keys: 'Ctrl+\\', run: () => void toggleDual() },
-    { label: 'Compare panes (mark missing and newer files)', keys: 'Ctrl+Shift+\\', run: () => void comparePanes() },
-    { label: 'Copy selection to the other pane', keys: 'Alt+F5', run: () => toOtherPane(false) },
-    { label: 'Move selection to the other pane', keys: 'Alt+F6', run: () => toOtherPane(true) },
-    { label: 'Show this folder in the other pane', run: sameFolderInOther },
-    ...(s.dual ? [{ label: 'Swap panes', run: () => void swapPanes() }] : []),
-    { label: s.dualStacked ? 'Dual pane: side by side' : 'Dual pane: one above the other', run: () => updateSettings({ dual: true, dualStacked: !s.dualStacked }) },
-    { label: 'New window', keys: 'Ctrl+N', run: () => void api.windowNew(dir).catch((er) => toast(errText(er), 'error')) },
-    ...VIEWS.map(([v, label, , keys]) => ({ label: `View: ${label.toLowerCase()}`, keys, run: () => setView(v) })),
-    sortCmd('name', 'name'),
-    sortCmd('modified', 'date modified'),
-    sortCmd('type', 'type'),
-    sortCmd('size', 'size'),
-    { label: s.showHidden ? 'Hide hidden files' : 'Show hidden files', run: () => (updateSettings({ showHidden: !s.showHidden }), void refresh()) },
-    { label: s.rightOpen ? 'Hide right panel' : 'Show right panel', run: () => updateSettings({ rightOpen: !s.rightOpen }) },
-    { label: 'Index panel', keys: 'Alt+1', run: panel('index') },
-    { label: 'Search panel', keys: 'Alt+2', run: panel('search') },
-    { label: 'Chat', keys: 'Alt+3', run: panel('chat') },
-    { label: 'Sort this folder into library…', run: () => void organiser().then((m) => m.sortFolder(dir)) },
-    { label: 'Move history (undo sorting)…', run: () => void organiser().then((m) => m.moveHistory()) },
-    { label: 'Settings', keys: 'Ctrl+,', run: () => openSettings() },
-    { label: 'Keyboard shortcuts', keys: 'F1', run: () => void showShortcuts() },
-  ];
-};
+/** What the (lazy) command list needs from this module. */
+const paletteCtx = (): import('./commands').Ctx => ({
+  batchRename,
+  palette,
+  editCrumbs: () => editCrumbs(),
+  rp: () => rp,
+  isWindows: () => isWindows,
+  openTerminal,
+  toggleTerminal,
+  openSettings,
+  organiser,
+  showShortcuts,
+  sortingHistory,
+  VIEWS,
+  setView,
+  SORTS,
+  sortBy,
+  reverseSort,
+  groupBy,
+  activeList,
+  folderSizes,
+  shelfAdd,
+  shelfToggle,
+});
+
 
 // ── Keyboard shortcuts ──────────────────────────────────────────────────────
 
@@ -531,6 +528,9 @@ const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
     else if ((ctrl && k.toLowerCase() === 'l') || (e.altKey && k.toLowerCase() === 'd')) crumbs.edit?.();
     else if (ctrl && e.shiftKey && k.toLowerCase() === 'n') void newFolder();
     else if (ctrl && e.shiftKey && k.toLowerCase() === 'f') ui.filter();
+    else if (ctrl && e.shiftKey && e.code === 'KeyB') folderSizes();
+    else if (ctrl && e.shiftKey && !e.altKey && e.code === 'KeyS') shelfAdd();
+    else if (ctrl && e.altKey && !e.shiftKey && e.code === 'KeyS') shelfToggle();
     else if (ctrl && e.shiftKey && k.toLowerCase() === 'c') void copyPaths();
     else if (ctrl && e.shiftKey && k.toLowerCase() === 'e') {
       const ed = preferredEditor();
@@ -608,14 +608,14 @@ const start = async (): Promise<void> => {
     viewMenu(r.left, r.bottom + 2);
   });
   const paintViewBtn = (): void => {
-    const v = VIEWS.find(([m]) => m === settings.get().view) ?? VIEWS[0];
+    const v = VIEWS.find(([m]) => m === viewState.get().view) ?? VIEWS[0];
     if (viewBtn.dataset.v !== v[0]) {
       viewBtn.replaceChildren(icon(v[2]));
       viewBtn.dataset.v = v[0];
     }
   };
   paintViewBtn();
-  settings.sub(paintViewBtn);
+  viewState.sub(paintViewBtn);
   ui.setView = setView;
   ui.batchRename = batchRename;
   const toolbar = h(
@@ -669,8 +669,14 @@ const start = async (): Promise<void> => {
       toast(errText(err), 'error');
     }
   };
+  watchIndex();
+  initViews();
+  initFolderSizes();
   rp = buildRightPanel(right);
-  buildTerminal(bottom, () => cwd.get());
+  termHost = bottom;
+  ui.openTerminal = (dir) => void openTerminal(dir);
+  // Shells do not survive a restart: never come back to an open, empty panel.
+  if (settings.get().terminalOpen) updateSettings({ terminalOpen: false });
   onListContext(listMenu);
   onTreeContext(treeMenu);
   shortcuts(crumbs);
@@ -678,6 +684,7 @@ const start = async (): Promise<void> => {
   await buildTree(left);
 
   void listen<string>('dir-changed', (ev) => {
+    dropFolderSizes(ev.payload);
     // Either pane may show the changed folder.
     let hit = false;
     for (const i of [0, 1] as PaneId[])

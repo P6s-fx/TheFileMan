@@ -810,31 +810,12 @@ button {
 }
 
 /* ── File list ────────────────────────────────────────────────────────── */
-/* Narrow pane: drop Type, then Modified, so Name and Size always fit (as Explorer does). */
-@container (max-width: 620px) {
-  .center .list-head,
-  .v-details .row {
-    grid-template-columns: minmax(120px, 1fr) 150px 76px;
-  }
-  .center .list-head .c-type,
-  .v-details .row .c-type {
-    display: none;
-  }
-}
-@container (max-width: 430px) {
-  .center .list-head,
-  .v-details .row {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-  .center .list-head .c-date,
-  .v-details .row .c-date {
-    display: none;
-  }
-}
+/* Details columns: Name plus the chosen ones that fit this pane (list.ts sets --grid;
+   in a narrow pane the least important columns are left out, as Explorer does). */
 .list-head,
 .row {
   display: grid;
-  grid-template-columns: minmax(200px, 1fr) 172px 110px 84px;
+  grid-template-columns: var(--grid, minmax(0, 1fr) 172px 110px 84px);
   align-items: center;
 }
 .list-head {
@@ -871,6 +852,21 @@ button {
 .spacer {
   width: 1px;
 }
+/* Details wider than the pane (many columns): scroll sideways; list.ts moves the header along. */
+.list-body.v-details {
+  overflow-x: auto;
+}
+.v-details .spacer,
+.v-details .rows {
+  min-width: var(--minw, 0);
+}
+.list-head-wrap {
+  overflow: hidden;
+  flex: none;
+}
+.list-head-wrap .list-head {
+  min-width: var(--minw, 0);
+}
 .rows {
   position: absolute;
   inset: 0 0 auto 0;
@@ -890,9 +886,7 @@ button {
   background: var(--sel);
   color: var(--sel-text);
 }
-.row.sel .c-date,
-.row.sel .c-type,
-.row.sel .c-size {
+.row.sel .c:not(.c-name) {
   color: color-mix(in srgb, var(--sel-text) 75%, transparent);
 }
 .row.cursor {
@@ -926,13 +920,34 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.c-date,
-.c-type,
-.c-size {
+.row .c:not(.c-name) {
   color: var(--fg-dim);
 }
-.c-size {
+.c-right {
   text-align: right;
+}
+/* Group header (A11.3): a full-width row above each group. */
+.grp-head {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: var(--grp-h, 30px);
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 0 8px 4px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg);
+  font-weight: 600;
+  cursor: default;
+  will-change: transform;
+}
+.grp-head:hover {
+  background: var(--bg-hover);
+}
+.grp-count {
+  color: var(--fg-faint);
+  font-weight: 400;
 }
 .empty {
   position: absolute;
@@ -2893,4 +2908,106 @@ kbd {
 }
 .upd .btn {
   white-space: nowrap;
+}
+
+/* ── Shelf (A11.6) ────────────────────────────────────────────────────── */
+.shelf-btn {
+  flex: none;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  color: var(--fg-dim);
+  font: inherit;
+}
+.shelf-btn.full {
+  color: var(--fg);
+}
+.shelf-btn:hover {
+  background: var(--bg-hover);
+}
+.shelf-btn.drop {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.shelf-pop {
+  position: fixed;
+  right: 8px;
+  bottom: 32px;
+  z-index: 60;
+  width: min(460px, calc(100vw - 16px));
+  max-height: min(480px, calc(100vh - 80px));
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+}
+.shelf-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.shelf-count {
+  flex: 1;
+  color: var(--fg-dim);
+}
+.shelf-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px;
+}
+.shelf-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) minmax(0, 1.2fr) auto;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 4px 0 6px;
+  border-radius: var(--radius-sm);
+}
+.shelf-row:hover {
+  background: var(--bg-hover);
+}
+.shelf-row:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.shelf-row:focus {
+  background: var(--bg-hover);
+}
+.shelf-row.gone {
+  opacity: 0.55;
+}
+.shelf-name,
+.shelf-dir {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.shelf-dir {
+  direction: rtl;
+  text-align: left;
+  color: var(--fg-dim);
+  font-size: calc(var(--fs) - 1px);
+}
+.shelf-empty {
+  padding: 16px 10px;
+  color: var(--fg-dim);
+}
+.shelf-dest {
+  padding: 6px 10px 0;
+  color: var(--fg-dim);
+  font-size: calc(var(--fs) - 1px);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-top: 1px solid var(--border);
+}
+.shelf-foot {
+  display: flex;
+  gap: 8px;
+  padding: 8px 10px 10px;
 }

@@ -7,7 +7,21 @@ export type Corners = 'square' | 'soft' | 'round';
 export type IconStyle = 'line' | 'filled';
 export type Density = 'compact' | 'comfortable';
 export type ViewMode = 'details' | 'tiles' | 'icons' | 'photos';
-export type SortKey = 'name' | 'modified' | 'type' | 'size';
+/** A Details column, and what the list can sort by (A11.4). */
+export type ColKey = 'name' | 'modified' | 'type' | 'size' | 'created' | 'dims' | 'duration' | 'taken' | 'author' | 'title' | 'album' | 'camera';
+export type SortKey = ColKey;
+export type GroupKey = 'none' | 'type' | 'kind' | 'modified' | 'size' | 'name';
+export interface SortRule {
+  key: ColKey;
+  asc: boolean;
+}
+/** How one folder is shown (A11.1): layout, up to 3 sort keys, grouping, Details columns. */
+export interface ViewState {
+  view: ViewMode;
+  sort: SortRule[];
+  group: GroupKey;
+  cols: ColKey[];
+}
 
 export interface Settings {
   theme: ThemeMode;
@@ -28,7 +42,15 @@ export interface Settings {
   terminalOpen: boolean;
   /** Default terminal shell id ('' = first detected). */
   shell: string;
+  /** Default view for folders without their own (A11.1). */
   view: ViewMode;
+  viewSort: SortRule[];
+  viewGroup: GroupKey;
+  viewCols: ColKey[];
+  /** Each folder keeps its own view. */
+  rememberViews: boolean;
+  /** Folder sizes in the list: only when asked, or always on local drives (A11.5). */
+  folderSizes: 'ask' | 'auto';
   /** How files the built-in viewer can show are opened. */
   openSupported: 'viewer' | 'system';
   /** How every other file is opened. */
@@ -86,6 +108,11 @@ export const DEFAULT_SETTINGS: Settings = {
   terminalOpen: false,
   shell: '',
   view: 'details',
+  viewSort: [{ key: 'name', asc: true }],
+  viewGroup: 'none',
+  viewCols: ['modified', 'type', 'size'],
+  rememberViews: true,
+  folderSizes: 'ask',
   openSupported: 'viewer',
   openOther: 'ask',
   openRules: {},
@@ -157,9 +184,12 @@ export interface Pane {
   entries: Signal<Entry[]>;
   selection: Signal<Set<string>>;
   history: { back: string[]; forward: string[] };
+  /** How this pane shows its folder (views.ts keeps it in step with the folder). */
+  view: Signal<ViewState>;
 }
 
 const newPane = (): Pane => ({
+  view: new Signal<ViewState>({ view: 'details', sort: [{ key: 'name', asc: true }], group: 'none', cols: ['modified', 'type', 'size'] }),
   cwd: new Signal<string>(''),
   entries: new Signal<Entry[]>([]),
   selection: new Signal<Set<string>>(new Set()),
@@ -192,7 +222,8 @@ class Routed<T> {
 export const cwd = new Routed<string>((p) => p.cwd);
 export const entries = new Routed<Entry[]>((p) => p.entries);
 export const selection = new Routed<Set<string>>((p) => p.selection);
-export const sortBy = new Signal<{ key: SortKey; asc: boolean }>({ key: 'name', asc: true });
+/** The active pane's view (layout, sort, grouping, columns). */
+export const viewState = new Routed<ViewState>((p) => p.view);
 
 /** Internal clipboard for cut/copy/paste inside P6. */
 export const clipboard = new Signal<{ paths: string[]; cut: boolean } | null>(null);

@@ -96,6 +96,31 @@ pub fn check(_path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// True for a folder on another computer (network share or mapped drive), where
+/// automatic folder sizes would read a whole server over the network.
+#[cfg(windows)]
+pub fn is_remote(path: &str) -> bool {
+    imp::server_of(path).is_some()
+}
+
+#[cfg(not(windows))]
+pub fn is_remote(path: &str) -> bool {
+    // The mount that holds `path` (longest matching mount point) and its type.
+    const REMOTE: &[&str] = &["cifs", "smb3", "smbfs", "nfs", "nfs4", "fuse.sshfs", "fuse.rclone", "davfs", "9p", "afs"];
+    let Ok(mounts) = std::fs::read_to_string("/proc/self/mounts") else { return false };
+    let mut best: Option<(usize, bool)> = None;
+    for line in mounts.lines() {
+        let mut f = line.split(' ');
+        let (Some(_dev), Some(at), Some(kind)) = (f.next(), f.next(), f.next()) else { continue };
+        let at = at.replace("\\040", " ");
+        let inside = path == at || at == "/" || path.starts_with(&format!("{}/", at.trim_end_matches('/')));
+        if inside && best.is_none_or(|(len, _)| at.len() > len) {
+            best = Some((at.len(), REMOTE.contains(&kind)));
+        }
+    }
+    best.is_some_and(|(_, remote)| remote)
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     #[test]
