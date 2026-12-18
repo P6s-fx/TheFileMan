@@ -386,3 +386,9 @@ export const terminalHere = (dir = cwd.get()): void => {
   if (dir) ui.openTerminal(dir);
 };
 
+/** Show `path` in the file list: open its folder and select it. */
+export const revealInList = async (path: string): Promise<void> => {
+  const parent = parentOf(path);
+  if (!parent) return;
+  if (await navigate(parent)) ui.selectInList(path);
+};

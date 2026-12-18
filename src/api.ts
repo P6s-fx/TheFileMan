@@ -7,6 +7,8 @@ export interface Entry {
   is_dir: boolean;
   size: number;
   modified: number;
+  /** Created time in ms (0 = unknown). */
+  created: number;
   ext: string;
   hidden: boolean;
 }
@@ -173,6 +175,20 @@ export interface OrgPlan {
   note: string;
 }
 
+/** File metadata (meta.rs); blank values are absent. */
+export interface Meta {
+  w?: number;
+  h?: number;
+  /** Seconds. */
+  dur?: number;
+  /** ms since the epoch. */
+  taken?: number;
+  author?: string;
+  title?: string;
+  album?: string;
+  camera?: string;
+}
+
 export interface DirSize {
   files: number;
   dirs: number;
@@ -260,6 +276,15 @@ export const api = {
     return invoke<DirSize>('dir_size', { id, path, onProgress: ch });
   },
   dirSizeCancel: (id: number) => invoke<void>('dir_size_cancel', { id }),
+  /** Folder sizes in the list: each folder's total arrives on `onEach`; cancel with dirSizeCancel(id). */
+  dirSizes: (id: number, paths: string[], onEach: (path: string, s: DirSize) => void) => {
+    const ch = new Channel<[string, DirSize]>();
+    ch.onmessage = ([p, s]) => onEach(p, s);
+    return invoke<void>('dir_sizes', { id, paths, onEach: ch });
+  },
+  isRemote: (path: string) => invoke<boolean>('is_remote', { path }),
+  /** Metadata for the extra Details columns (up to 500 files a call). */
+  metaRead: (paths: string[]) => invoke<Meta[]>('meta_read', { paths }),
   /** A file checksum (md5, sha1, sha256, crc32); cancel with dirSizeCancel(id). */
   fileHash: (id: number, path: string, algo: string, onProgress: (p: [number, number]) => void) => {
     const ch = new Channel<[number, number]>();

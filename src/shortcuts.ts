@@ -52,6 +52,10 @@ const GROUPS: [string, [string, string][]][] = [
       ['Ctrl+Shift+E', 'Open the current folder in your code editor (VS Code, Cursor, …)'],
       ['Ctrl+1 … Ctrl+9', 'Go to tab'],
       ['Ctrl+Shift+6 / 7 / 2 / 3', 'Details / tiles / large icons / photos (Ctrl+wheel steps through them)'],
+      ['Click / Shift+click a column', 'Sort by it / then by it (up to 3 keys); right-click the header to choose columns'],
+      ['Ctrl+Shift+B', 'Calculate folder sizes in this folder'],
+      ['Ctrl+Shift+S', 'Add the selection to the Shelf'],
+      ['Ctrl+Alt+S', 'Open the Shelf (copy or move what is on it here)'],
     ],
   ],
   [

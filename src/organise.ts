@@ -8,7 +8,7 @@ import { notify, progressDialog } from './progress';
 import { baseName, formatDate, h, on } from './dom';
 import { aiConfig, loadAiConfig } from './aistate';
 import { refresh } from './actions';
-import { indexStatus } from './indexpanel';
+import { indexStatus } from './indexstate';
 
 const sepOf = (p: string): string => (p.includes('\\') ? '\\' : '/');
 const relTo = (p: string, lib: string): string => {

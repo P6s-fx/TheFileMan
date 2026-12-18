@@ -393,12 +393,15 @@ Why: copying and moving are one blocking call today. There is no progress, no pa
 
 **Exit criteria:** a 10,000-photo folder scrolls at 60 fps while thumbnails load; dual pane fully keyboard-usable; view settings survive a restart.
 
-**Status (in progress, 2026-12-14):**
+**Status (done, 2026-12-18):**
 - Done: thumbnails (`thumbs.rs`, `p6thumb` protocol, disk cache trimmed to 400 MB, 4 workers newest-first) and the Photos view; type-to-filter; reopen closed tab, pinned tabs, sessions (lazy `sessions.ts`).
 - Bundle: `win.ts` replaces `@tauri-apps/api/window` and `webview`, so the main bundle went from 99.5 KB to 83 KB before these features, and is 87.7 KB with them.
 - Done (2026-12-18): dual pane. `list.ts` is now one instance per pane; `store.ts` keeps per-pane state behind `cwd` / `entries` / `selection` / `history`, which follow the active pane; tabs belong to pane 0; one folder watcher per pane (`window#pane`). Compare panes (lazy `compare.ts`). Keys: Ctrl+\ toggle, F6 between panes, Alt+F5 / Alt+F6 copy / move across (F5 stays Refresh), Ctrl+Shift+\ compare.
 - Also done (2026-12-18, outside the phase plan, at the owner's request): update notices and the release service (docs/07-UPDATES.md): `server/` (p6-updates), `updates.rs` + lazy `updates.ts`, Settings → Software updates, workflows `server.yml` and `release-notes.yml`, the website's /releases page.
-- Next: the Shelf; metadata columns, multi-sort, grouping and per-folder view memory; folder sizes in the list.
+- Done (2026-12-18): per-folder view memory (`views.ts`, LRU of 1,000 folders), multi-sort and grouping (`columns.ts`; the list lays out item rows and group-header rows, still virtualized), metadata columns (`meta.rs`: Windows Property System, plus picture headers, EXIF and audio tags via `imagesize`, `kamadak-exif`, `lofty`), folder sizes in the list (`dir_sizes`, cached per session, dropped on watcher events), the Shelf (`shelfstate.ts` + lazy `shelf.ts`). Spec: 02-FEATURES A11.
+- Bundle: the Index and Search tabs, the terminal panel and the palette's command list now load on first use; main bundle 93.5 KB.
+- **Exit criteria, measured** (dev build, this PC): a 10,000-photo folder in Photos view scrolls at 61 fps (worst frame 16.9 ms) with thumbnails loading, 27 items in the DOM. Metadata for 10,000 pictures is read in 0.46 s (sort by dimensions). Dual pane is keyboard-usable (F6, Alt+F5/F6, palette). View settings and the Shelf survive a restart.
+- **Phase 12 complete (v0.12.0).**
 
 ## Phase 13: Search nobody else has (target v0.13.0)
 **Deliverables**

@@ -3,14 +3,13 @@
 // nodes only (a tiny markdown subset), and every cited path was checked by Rust.
 import { listen } from '@tauri-apps/api/event';
 import { api, errText, type AiCited, type AiSent } from './api';
-import { openEntry, ui } from './actions';
+import { openEntry, revealInList, ui } from './actions';
 import { aiConfig, loadAiConfig } from './aistate';
 import { toast } from './dialogs';
 import { baseName, h, on, parentOf } from './dom';
 import { fileKind, icon } from './icons';
-import { revealInList } from './searchpanel';
 import { cwd } from './store';
-import { indexStatus } from './indexpanel';
+import { indexStatus } from './indexstate';
 
 const openSettings = (section?: string): void => void import('./settings').then((m) => m.openSettings(section));
 

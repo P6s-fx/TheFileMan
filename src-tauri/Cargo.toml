@@ -1,6 +1,6 @@
 [package]
 name = "p6"
-version = "0.11.0"
+version = "0.12.0"
 description = "P6 File Manager: a fast, minimal, AI-assisted file manager for Windows and Linux"
 authors = ["P6s <info@p6s.in>", "P6 File Manager contributors"]
 license = "MIT"
@@ -61,6 +61,9 @@ crc32fast = "1.5"
 png = "0.18"
 jpeg-encoder = "0.6"
 percent-encoding = "2"
+imagesize = "0.15.0"
+kamadak-exif = "0.6.2"
+lofty = "0.26.0"
 
 
 # Dev builds: optimise dependencies (tantivy, rayon, pdf) so dev performance is realistic.
@@ -80,7 +83,7 @@ strip = true
 
 [target.'cfg(windows)'.dependencies]
 # Native drag of files out of P6 into other apps (Shell SHDoDragDrop).
-windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Ole", "Win32_System_Com", "Win32_System_SystemServices", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Storage_FileSystem", "Win32_NetworkManagement_WNet", "Win32_System_RestartManager", "Win32_Graphics_Gdi"] }
+windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Ole", "Win32_System_Com", "Win32_System_SystemServices", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Storage_FileSystem", "Win32_NetworkManagement_WNet", "Win32_System_RestartManager", "Win32_Graphics_Gdi", "Win32_Storage_EnhancedStorage", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
 tauri-plugin-single-instance = "2.5.5"

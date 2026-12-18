@@ -4,9 +4,17 @@ Notable changes to P6 File Manager. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
-Phase 12 (views), in progress.
+## [0.12.0] - 2026-12-18
+
+Phase 12: views people expect.
 
 ### Added
+- **Each folder remembers its view**: layout, sort, groups and columns. Folders you never changed use the default; the View menu has "Make this the default view" and "Reset this folder's view". Settings → Files → "Remember the view of each folder" turns it off.
+- **Sort by several columns**: click a column header to sort by it (again to reverse); Shift+click adds it as the next key, shown as ▲1 ▼2. Also in the palette ("Then sort by …", "Reverse sort").
+- **Groups** in every view: by name, type, kind (Pictures, Videos, Music, Documents…), date modified (Today, Yesterday, Last week…) or size. Each group has a header with its count; click it to select the group.
+- **More columns** in Details: date created, dimensions, duration, date taken, authors / artist, title, album, camera. Right-click the header to choose. Values come from the Windows Property System (the same as Explorer) or the file's own header, read only for the rows on screen. When the columns don't fit, the list scrolls sideways.
+- **Folder sizes in the list**: View menu → Calculate folder sizes (Ctrl+Shift+B). Sorting by size then includes folders. Settings → Files can count them automatically on this computer's drives (never on network folders).
+- **Shelf**: collect files and folders from many places (Ctrl+Shift+S, the right-click menu, or drag them onto the Shelf button in the status bar), then **Copy here** or **Move here** into the folder you are in. Open it with Ctrl+Alt+S. It survives a restart and marks items that are gone.
 - Thumbnails in Tiles and Large icons, and a new **Photos** view (Ctrl+Shift+3) with big previews. On Windows they come from the system (photos, videos, PDF, Office, camera files); on Linux from the desktop's thumbnail cache or made from the picture. They are cached on this computer, and the ones on screen load first. Settings → Files → Show thumbnails turns them off.
 - **Filter this folder**: / or Ctrl+Shift+F opens a box that keeps only names containing what you type (Esc clears). Settings → Files → Typing in the list can make plain typing filter instead of jumping to a name.
 - Tabs: **Ctrl+Shift+T** reopens the last closed tab with its history. Right-click a tab to pin it, duplicate it, or close the others or those to the right. Pinned tabs show only their icon, stay first, and come back next time.
@@ -20,6 +28,7 @@ Phase 12 (views), in progress.
 - **Sessions**: save the open tabs under a name and open them again later (palette: "Save tabs as session…", "Open saved session…").
 
 ### Changed
+- Start-up code is smaller again: the Index and Search tabs, the terminal panel and the command palette's list load the first time they are used.
 - Start-up code is 16 KB smaller: P6 calls the few window functions it needs directly instead of loading Tauri's whole window library.
 - Tabs can be used from the keyboard: Tab reaches the current tab, ← → Home End move between tabs, Enter opens one, Delete closes it, and the Menu key (or Shift+F10) opens its menu. The current tab is easier to see.
 - With more tabs than fit, an **All tabs** button lists them all, and the + (new tab) button stays visible.
