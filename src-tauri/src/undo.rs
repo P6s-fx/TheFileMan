@@ -20,6 +20,14 @@ pub enum Kind {
     Recycle,
     /// New folder or file. Items are ("dir" | "file", path).
     Create,
+    /// A file rewritten in place (a ZIP changed inside P6). Items are
+    /// (the file, its previous version kept in `kept_dir()`); undo and redo swap them.
+    Swap,
+}
+
+/// Where earlier versions for `Kind::Swap` are kept until their entry leaves History.
+pub fn kept_dir() -> std::path::PathBuf {
+    crate::indexer::data_dir().join("undo-files")
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -37,6 +45,9 @@ pub struct Op {
     pub replaced: Vec<String>,
     #[serde(default)]
     pub undone: bool,
+    /// Undone, and a newer change was made after it: it can no longer be redone.
+    #[serde(default)]
+    pub closed: bool,
     /// When the last undo or redo of this entry happened (for finding recycled items).
     #[serde(default)]
     pub touched: i64,
@@ -93,12 +104,29 @@ pub fn record(kind: Kind, label: String, items: Vec<(String, String)>, replaced:
     let _g = LOCK.lock();
     let mut ops = load();
     let at = now_ms();
-    ops.push(Op { id: format!("{at}-{}", ops.len()), at, kind, label, items, replaced, undone: false, touched: at });
+    // A new change ends redo for everything undone before it, for good.
+    for o in ops.iter_mut().filter(|o| o.undone) {
+        o.closed = true;
+    }
+    ops.push(Op { id: format!("{at}-{}", ops.len()), at, kind, label, items, replaced, undone: false, closed: false, touched: at });
     if ops.len() > KEEP {
         let cut = ops.len() - KEEP;
-        ops.drain(..cut);
+        for old in ops.drain(..cut) {
+            forget(&old);
+        }
     }
     let _ = store(&ops);
+}
+
+/// An entry left History: drop the earlier versions only it was keeping.
+fn forget(op: &Op) {
+    if op.kind == Kind::Swap {
+        for (_, kept) in &op.items {
+            if Path::new(kept).starts_with(kept_dir()) {
+                let _ = fs::remove_file(kept);
+            }
+        }
+    }
 }
 
 /// Newest first, with what Ctrl+Z / Ctrl+Y would do.
@@ -111,7 +139,7 @@ pub fn history(limit: usize) -> Vec<Row> {
 /// Redo picks the oldest undone entry above the newest active one, so a series
 /// of undos is redone in order. A new change after undos ends redo for them.
 fn redo_index(ops: &[Op]) -> Option<usize> {
-    let start = ops.iter().rposition(|o| !o.undone).map_or(0, |i| i + 1);
+    let start = ops.iter().rposition(|o| !o.undone || o.closed).map_or(0, |i| i + 1);
     (start < ops.len()).then_some(start)
 }
 
@@ -312,6 +340,28 @@ fn apply(op: &Op, forward: bool) -> Result<Report, String> {
             recycle(&here)?;
             rep.done = here.len();
         }
+        (Kind::Swap, _) => {
+            for (live, kept) in &op.items {
+                if !exists(live) {
+                    rep.skipped.push(format!("{} is no longer there", name(live)));
+                } else if !exists(kept) {
+                    rep.skipped.push(format!("The other version of {} is no longer kept", name(live)));
+                } else {
+                    let held = format!("{live}.p6swap-{}", now_ms());
+                    if let Err(e) = fs::rename(live, &held) {
+                        rep.skipped.push(fsops::friendly(e, Path::new(live)));
+                    } else if let Err(e) = put(kept, live) {
+                        let _ = fs::rename(&held, live);
+                        rep.skipped.push(e);
+                    } else if let Err(e) = put(&held, kept) {
+                        rep.skipped.push(format!("{}: the replaced version could not be kept ({e}); it is at {held}", name(live)));
+                    } else {
+                        rep.done += 1;
+                        rep.paths.push(live.clone());
+                    }
+                }
+            }
+        }
         (Kind::Create, false) => {
             let mut gone = Vec::new();
             for (what, p) in &op.items {
@@ -452,8 +502,36 @@ mod tests {
     }
 
     #[test]
+    fn swap_undo_and_redo_exchange_versions() {
+        let _s = SERIAL.lock();
+        let d = tmp("swap");
+        fs::create_dir_all(&d).unwrap();
+        fs::create_dir_all(kept_dir()).unwrap();
+        let live = d.join("a.zip");
+        let kept = kept_dir().join(format!("{}-a.zip", now_ms()));
+        fs::write(&live, "new").unwrap();
+        fs::write(&kept, "old").unwrap();
+        record(Kind::Swap, "Changed a.zip".into(), vec![(s(&live), s(&kept))], vec![]);
+        let id = newest().id;
+        undo(Some(&id)).unwrap();
+        assert_eq!(fs::read_to_string(&live).unwrap(), "old");
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "new");
+        redo(Some(&id)).unwrap();
+        assert_eq!(fs::read_to_string(&live).unwrap(), "new");
+        // Gone from disk: undo says so and changes nothing.
+        fs::remove_file(&live).unwrap();
+        let r = undo(Some(&id)).unwrap();
+        assert_eq!(r.done, 0);
+        assert!(!r.skipped.is_empty());
+        drop_newest();
+        let _ = fs::remove_file(&kept);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn redo_order_follows_undos_and_ends_after_a_new_change() {
-        let mk = |n: usize| Op { id: n.to_string(), at: n as i64, kind: Kind::Rename, label: String::new(), items: vec![], replaced: vec![], undone: false, touched: 0 };
+        let mk =
+            |n: usize| Op { id: n.to_string(), at: n as i64, kind: Kind::Rename, label: String::new(), items: vec![], replaced: vec![], undone: false, closed: false, touched: 0 };
         let mut ops = vec![mk(0), mk(1), mk(2)];
         assert_eq!(redo_index(&ops), None);
         ops[2].undone = true;
@@ -461,6 +539,11 @@ mod tests {
         assert_eq!(redo_index(&ops), Some(1), "redo the oldest undone first");
         ops.push(mk(3));
         assert_eq!(redo_index(&ops), None, "a new change ends redo");
+        // ...for good: undoing that new change must not bring the older ones back.
+        ops[1].closed = true;
+        ops[2].closed = true;
+        ops[3].undone = true;
+        assert_eq!(redo_index(&ops), Some(3));
     }
 
     #[test]

@@ -1,5 +1,7 @@
 // Index tab (docs/02-FEATURES.md A5): indexed folders, live progress with
 // pause/cancel, exclusions and the sensitive-file list. Work happens in Rust.
+import { isSmart } from './smart';
+import { archiveOf } from './archives';
 import { open } from '@tauri-apps/plugin-dialog';
 import { api, errText, type IndexProgress, type IndexStatus, type RootStatus } from './api';
 import { coveringRoot, indexFolder, indexProgress, indexStatus } from './indexstate';
@@ -186,6 +188,8 @@ export const buildIndexPanel = (): HTMLElement => {
 
   // Inside an already indexed root the button refreshes that folder instead of adding it.
   const paintHere = (): void => {
+    // Smart folders and folders inside archives are not places on disk to index.
+    hereBtn.hidden = isSmart(cwd.get()) || !!archiveOf(cwd.get());
     const covered = coveringRoot(cwd.get());
     const here = baseName(cwd.get()) || cwd.get();
     hereBtn.textContent = covered ? `Re-index "${here}"` : `Index "${here}"`;

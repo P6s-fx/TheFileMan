@@ -21,6 +21,8 @@ const GROUPS: [string, [string, string][]][] = [
     [
       ['Enter', 'Open (folders open here; files open the way Settings → Opening files says)'],
       ['Space', 'Show the file in P6 (← / → for the next file, Esc to close)'],
+      ['H (in the viewer)', 'Show the file as hex bytes, and back'],
+      ['F7 / Shift+F7 (comparing files)', 'Next / previous change'],
       ['Shift+F10 or Menu key', 'Context menu for the focused item (letters jump, Esc closes)'],
       ['Alt+Enter', 'Properties (for a folder, its size is counted)'],
       ['Ctrl+P', 'Recent files: type to filter, Enter opens, Ctrl+Enter shows in folder'],
@@ -54,6 +56,7 @@ const GROUPS: [string, [string, string][]][] = [
       ['Ctrl+Shift+6 / 7 / 2 / 3', 'Details / tiles / large icons / photos (Ctrl+wheel steps through them)'],
       ['Click / Shift+click a column', 'Sort by it / then by it (up to 3 keys); right-click the header to choose columns'],
       ['Ctrl+Shift+B', 'Calculate folder sizes in this folder'],
+      ['Ctrl+Shift+D', 'Compare two files (two selected, or one in each pane)'],
       ['Ctrl+Shift+S', 'Add the selection to the Shelf'],
       ['Ctrl+G', 'Tags: tag or untag the selection (keys 1–8 in the dialog)'],
       ['Ctrl+Alt+S', 'Open the Shelf (copy or move what is on it here)'],

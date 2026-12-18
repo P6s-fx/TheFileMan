@@ -7,6 +7,7 @@ import { refresh, withGuard } from './actions';
 import { modal, toast } from './dialogs';
 import { baseName, formatSize, h, on, parentOf, samePath } from './dom';
 import { cwd, panes, selection, settings, type PaneId } from './store';
+import { ARCHIVE } from './filetypes';
 
 interface Job {
   label: string;
@@ -19,6 +20,8 @@ interface Job {
   speed?: { at: number; done: number; bps: number };
   /** Folders to refresh after a transfer (source folder of a move). */
   from?: string[];
+  /** Run when the job ends well (archive changes refresh the panes showing them). */
+  after?: () => void;
 }
 
 interface Done { id: number; ok: boolean; cancelled: boolean; message: string; output: string | null; data?: XferData | null }
@@ -28,10 +31,9 @@ const jobs = new Map<number, Job>();
 const early = new Map<number, Done>();
 let host: HTMLElement;
 
-const ARCHIVE_RE = /\.(zip|7z|rar|tar|tgz|tbz2?|txz|gz|bz2|xz|jar|apk|nupkg)$/i;
-export const isArchive = (name: string): boolean => ARCHIVE_RE.test(name);
+export const isArchive = (name: string): boolean => ARCHIVE.test(name);
 
-const track = (id: number, label: string, redo?: Job['redo'], from?: string[]): void => {
+export const track = (id: number, label: string, redo?: Job['redo'], from?: string[], after?: () => void): void => {
   const bar = h('span', { class: 'job-fill' });
   const text = h('span', { class: 'job-text', text: label });
   const cancel = h('button', { class: 'job-x', title: 'Cancel', 'aria-label': `Cancel: ${label}`, text: '✕' });
@@ -53,7 +55,7 @@ const track = (id: number, label: string, redo?: Job['redo'], from?: string[]): 
   }
   const el = h('span', { class: 'job' }, ...parts, cancel);
   host.append(el);
-  jobs.set(id, { label, el, bar, text, redo, from, speed: from ? { at: performance.now(), done: 0, bps: 0 } : undefined });
+  jobs.set(id, { label, el, bar, text, redo, from, after, speed: from ? { at: performance.now(), done: 0, bps: 0 } : undefined });
   const d = early.get(id);
   if (d) (early.delete(id), void finish(d));
 };
@@ -69,6 +71,7 @@ const finish = async ({ id, ok, cancelled, message, output, data }: Done): Promi
   }
   if (cancelled) toast('Cancelled', 'info');
   else toast(message, ok ? 'ok' : 'error');
+  if (ok && job?.after) return job.after();
   if (job?.from) {
     // A transfer: refresh where it touched, select what it made, list what failed.
     // Each pane that shows a folder it touched (dual pane: often both).
@@ -110,9 +113,9 @@ export const extractTo = async (path: string): Promise<void> => {
   if (typeof dir === 'string') await extractArchive(path, dir);
 };
 
-export const compressPaths = async (paths: string[]): Promise<void> => {
+export const compressPaths = async (paths: string[], format: 'zip' | '7z' | 'tar.zst' = 'zip'): Promise<void> => {
   if (!paths.length) return;
-  const id = await withGuard((force) => api.compress(paths, force));
+  const id = await withGuard((force) => api.compress(paths, force, format));
   if (id !== undefined) track(id, `Compressing ${paths.length === 1 ? baseName(paths[0]) : `${paths.length} items`}`);
 };
 

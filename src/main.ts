@@ -4,6 +4,7 @@ import './styles.css';
 import { api, errText, type Entry } from './api';
 import {
   checkOsClip,
+  compareSelected,
   copyPaths,
   copySel,
   deleteSel,
@@ -23,7 +24,7 @@ import {
   undoRedo,
 } from './actions';
 import { toast } from './dialogs';
-import { clear, formatSize, h, on, samePath, sep } from './dom';
+import { clear, formatSize, h, on, parentOf, samePath, sep } from './dom';
 import { icon } from './icons';
 import { isDraggingOut, listFolderAt, listOf, onListContext, viewEntries } from './list';
 import { buildPanes, comparePanes, openSecond, toggleDual, toOtherPane } from './dual';
@@ -41,6 +42,7 @@ import { buildTitlebar } from './window';
 import { loadEditors, openInEditor, preferredEditor } from './editors';
 import { buildTabs, closeTab, cycleTab, homeFolder, initTabs, newTab, reopenClosedTab, tabByNumber } from './tabs';
 import { isSmart, smartOf } from './smart';
+import { archiveOf, insideArchive } from './archives';
 import type { MenuCtx } from './menus';
 import { initTags, tagTick } from './tagstate';
 import { initTheme } from './theme';
@@ -241,6 +243,7 @@ const shelfToggle = (): void => void import('./shelf').then((m) => m.toggleShelf
 const tagUi = () => import('./tagdialog');
 const tagSel = (paths = selectedEntries().map((e) => e.path)): void => {
   if (!paths.length) return toast('Select files or folders to tag.');
+  if (insideArchive(paths[0])) return toast('Items inside an archive can’t be tagged. Extract them first.');
   void tagUi().then((m) => m.tagDialog(paths));
 };
 const viewMenu = (x: number, y: number): void => {
@@ -449,7 +452,7 @@ const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
     else if (e.altKey && k === 'Enter') {
       const sel = selectedEntries();
       const p = sel[0]?.path ?? cwd.get();
-      if (!isSmart(p)) void properties(p);
+      if (!isSmart(p) && !insideArchive(p)) void properties(p);
     } else if (k === 'F5') void refresh();
     else if (ctrl && !e.shiftKey && k.toLowerCase() === 't') newTab(cwd.get());
     else if (ctrl && e.shiftKey && k.toLowerCase() === 't') reopenClosedTab();
@@ -463,6 +466,7 @@ const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
     else if (ctrl && e.shiftKey && k.toLowerCase() === 'n') void newFolder();
     else if (ctrl && e.shiftKey && k.toLowerCase() === 'f') ui.filter();
     else if (ctrl && e.shiftKey && e.code === 'KeyB') folderSizes();
+    else if (ctrl && e.shiftKey && e.code === 'KeyD') void compareSelected();
     else if (ctrl && e.shiftKey && !e.altKey && e.code === 'KeyS') shelfAdd();
     else if (ctrl && e.altKey && !e.shiftKey && e.code === 'KeyS') shelfToggle();
     else if (ctrl && e.shiftKey && k.toLowerCase() === 'c') void copyPaths();
@@ -625,7 +629,7 @@ const start = async (): Promise<void> => {
     // Either pane may show the changed folder.
     let hit = false;
     for (const i of [0, 1] as PaneId[])
-      if (samePath(ev.payload, panes[i].cwd.get())) {
+      if (samePath(ev.payload, panes[i].cwd.get()) || samePath(ev.payload, parentOf(archiveOf(panes[i].cwd.get()) ?? '') ?? '')) {
         hit = true;
         void refresh(i);
       }

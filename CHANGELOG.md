@@ -4,6 +4,21 @@ Notable changes to P6 File Manager. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-18
+
+Phase 14: archives as folders, richer previews.
+
+### Added
+- **Archives open like folders**: ZIP, 7z, RAR, tar (also .tgz, .tbz2, .txz, .tar.zst), single .gz / .bz2 / .xz / .zst files, ISO images, comic books (.cbz, .cbr, .cb7, .cbt) and split archives (.zip.001, .7z.001). A 1 GB archive opens in well under a second. Open, preview or drag out a single item without extracting everything; copy items out, or "Extract to…". Settings → Files → "Open archives as folders" turns it off.
+- **Change ZIP files in place**: paste or drop files in, rename or remove items. Ctrl+Z puts the archive back exactly as it was. Other formats are read-only and say so.
+- **Compress to…** ZIP, 7z or tar.zst (right-click menu and palette).
+- **Extract smartly**: an archive with one top folder becomes that folder, a single file lands beside the archive, anything else goes in a new folder. No more `name\name\`.
+- **Viewer**: syntax colours with line numbers and Wrap for about 25 languages; rendered Markdown with a Source toggle (links open on click, pictures are not loaded); a hex view for any file (H); mail (.eml) with sender, recipients and attachments; certificates (subject, issuer, validity, fingerprints); programs (.exe, .dll: description, version, maker, signature present); fonts with samples at several sizes.
+- **Compare two files** (Ctrl+Shift+D, or one file in each pane): text side by side with changed words marked and F7 / Shift+F7 to jump between changes; pictures side by side or one over the other with a slider.
+
+### Fixed
+- After undoing new changes, Ctrl+Y could redo an older change from before them.
+
 ## [0.13.0] - 2026-12-18
 
 Phase 13: search nobody else has.
