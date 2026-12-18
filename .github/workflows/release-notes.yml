@@ -37,7 +37,12 @@ jobs:
         run: |
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > assets.txt
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt || touch SHA256SUMS.txt
-          node scripts/release-notes.mjs "$TAG" --assets assets.txt --sums SHA256SUMS.txt > release.json
+          # The release before this one: versions in between were never released on
+          # their own, so their notes come along with this one.
+          SINCE=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' \
+            | sed 's/^v//' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | awk -v t="${TAG#v}" '{ if ($0 == t) exit; p = $0 } END { print p }')
+          echo "Previous release: ${SINCE:-none}"
+          node scripts/release-notes.mjs "$TAG" ${SINCE:+--since "$SINCE"} --assets assets.txt --sums SHA256SUMS.txt > release.json
           cat release.json
 
       - name: Send it
