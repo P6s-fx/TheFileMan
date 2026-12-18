@@ -1,7 +1,8 @@
 // Details columns, sorting by several keys and grouping (docs/02-FEATURES.md
 // A11.2–A11.4). Pure functions over entries: the list decides what to draw.
 import type { Entry } from './api';
-import { formatDate, formatSize } from './dom';
+import { formatDate, formatSize, parentOf } from './dom';
+import { tagLabel, tagsOf } from './tagstate';
 import { folderSize, metaOf } from './meta';
 import { typeLabel } from './icons';
 import type { ColKey, GroupKey, SortRule } from './store';
@@ -73,10 +74,13 @@ export const COLS: Record<ColKey, ColDef> = {
   title: { label: 'Title', w: 180, prio: 5, meta: true, text: (e) => metaOf(e)?.title ?? '', val: (e) => metaOf(e)?.title },
   album: { label: 'Album', w: 150, prio: 5, meta: true, text: (e) => metaOf(e)?.album ?? '', val: (e) => metaOf(e)?.album },
   camera: { label: 'Camera', w: 150, prio: 5, meta: true, text: (e) => metaOf(e)?.camera ?? '', val: (e) => metaOf(e)?.camera },
+  tags: { label: 'Tags', w: 120, prio: 5, text: (e) => tagLabel(tagsOf(e.path)), val: (e) => tagsOf(e.path) || undefined },
+  // The cell is drawn right-to-left so a long path keeps its end in view; the mark keeps the text itself left-to-right.
+  folder: { label: 'Folder', w: 240, prio: 4, text: (e) => '\u200e' + (parentOf(e.path) ?? '') + '\u200e', val: (e) => parentOf(e.path) ?? undefined },
 };
 
 /** Every column but Name, in menu order. */
-export const COL_ORDER: ColKey[] = ['modified', 'type', 'size', 'created', 'dims', 'duration', 'taken', 'author', 'title', 'album', 'camera'];
+export const COL_ORDER: ColKey[] = ['modified', 'type', 'size', 'created', 'folder', 'tags', 'dims', 'duration', 'taken', 'author', 'title', 'album', 'camera'];
 
 /**
  * The chosen columns to show in `width` px. In a narrow pane Type, then Date

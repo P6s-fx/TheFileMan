@@ -427,7 +427,9 @@ pub fn run_tool(idx: &Indexer, g: &Guard, name: &str, args: &Value) -> (String, 
             let folder = arg_str(args, "folder");
             item.what = format!("File names matching \"{q}\"");
             let scope = (!folder.is_empty()).then_some(folder.as_str());
-            let hits = idx.names.read().search(&names::Query::parse(&q), scope, 80);
+            let mut query = names::Query::parse(&q);
+            idx.tags.resolve(&mut query);
+            let hits = idx.names.read().search(&query, scope, 80);
             let rows: Vec<String> = hits
                 .into_iter()
                 .filter(|h| g.visible(&h.path))

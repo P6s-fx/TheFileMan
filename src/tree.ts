@@ -8,6 +8,8 @@ import { toast } from './dialogs';
 import { baseName, clear, h, isInside, on, samePath } from './dom';
 import { fileKind, icon } from './icons';
 import { cwd, settings, updateSettings } from './store';
+import { isSmart, smartList, smartPath } from './smart';
+import { TAG_COLORS, tagNames, tagTick, usedTags } from './tagstate';
 
 const MAX_CHILDREN = 3000;
 
@@ -35,6 +37,7 @@ const forget = (row: HTMLElement): void => {
 };
 let container: HTMLElement;
 let pinBox: HTMLElement;
+let smartBox: HTMLElement;
 let active: TNode | null = null;
 let ctxHandler: (e: MouseEvent, path: string, isDir: boolean) => void = () => {};
 
@@ -125,6 +128,7 @@ const setActive = (n: TNode | null): void => {
 
 /** Expand ancestors so `dir` is visible and highlight it. */
 export const revealInTree = async (dir: string): Promise<void> => {
+  if (isSmart(dir)) return markActiveSmart();
   const hits = roots.filter((n) => samePath(n.path, dir) || isInside(dir, n.path));
   // Prefer the deepest (most specific) root, e.g. "Documents" over "C:".
   const root = hits.sort((a, b) => b.path.length - a.path.length)[0];
@@ -153,9 +157,13 @@ const visibleRows = (): HTMLElement[] =>
 export const buildTree = async (host: HTMLElement): Promise<void> => {
   container = h('div', { class: 'tree', role: 'tree', tabindex: '0', 'aria-label': 'Folders' });
   pinBox = h('div');
-  container.append(pinBox);
+  smartBox = h('div');
+  container.append(pinBox, smartBox);
   host.append(container);
   renderPins();
+  renderSmart();
+  smartList.sub(renderSmart);
+  tagTick.sub(renderSmart);
   let pinned = JSON.stringify(settings.get().pins);
   settings.sub(() => {
     const now = JSON.stringify(settings.get().pins);
@@ -189,6 +197,7 @@ export const buildTree = async (host: HTMLElement): Promise<void> => {
       void setExpanded(n, !n.expanded);
       return;
     }
+    if (isSmart(n.path)) return void navigate(n.path);
     if (n.isDir) {
       // First click opens the folder and expands it; clicking the folder that is
       // already open toggles it (collapse / expand) without navigating again.
@@ -239,7 +248,8 @@ export const buildTree = async (host: HTMLElement): Promise<void> => {
         }
         break;
       case 'Enter':
-        if (n) void (n.isDir ? navigate(n.path) : openEntry({ path: n.path, is_dir: false }));
+        if (n && isSmart(n.path)) void navigate(n.path);
+        else if (n) void (n.isDir ? navigate(n.path) : openEntry({ path: n.path, is_dir: false }));
         break;
       case 'Home':
         focusAt(0);
@@ -282,6 +292,41 @@ const renderPins = (): void => {
     pinBox.append(n.row);
   }
   if (cwd.get()) void revealInTree(cwd.get());
+};
+
+// ── Smart folders and tags (A12.3, A12.4) ───────────────────────────────────
+
+const renderSmart = (): void => {
+  for (const row of smartBox.querySelectorAll<HTMLElement>('.tree-row')) forget(row);
+  smartBox.replaceChildren();
+  const list = smartList.get();
+  if (list.length) {
+    smartBox.append(h('div', { class: 'tree-section', text: 'Smart folders' }));
+    for (const s of list) {
+      const n = makeRow(s.name, smartPath(s.id), false, 0, 'smart');
+      n.row.title = s.query;
+      smartBox.append(n.row);
+    }
+  }
+  const used = usedTags();
+  if (used) {
+    smartBox.append(h('div', { class: 'tree-section', text: 'Tags' }));
+    TAG_COLORS.forEach((c, i) => {
+      if (!(used & (1 << i))) return;
+      const n = makeRow(tagNames[i], smartPath(`tag-${i}`), false, 0, 'file');
+      const dot = h('span', { class: 'tag-dot big' });
+      dot.style.background = `var(--tag-${c})`;
+      n.row.querySelector('.ic')?.replaceWith(dot);
+      n.row.title = `Everything tagged ${tagNames[i]}`;
+      smartBox.append(n.row);
+    });
+  }
+  if (isSmart(cwd.get())) markActiveSmart();
+};
+
+const markActiveSmart = (): void => {
+  const hit = byPath.get(key(cwd.get()));
+  setActive(hit ? [...hit][0] : null);
 };
 
 const pinIndex = (path: string): number => settings.get().pins.findIndex((p) => samePath(p, path));

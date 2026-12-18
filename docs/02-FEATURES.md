@@ -155,7 +155,7 @@ Everything works without a mouse, and the shortcut sheet opens with F1 (or Ctrl+
 | A6.4 | Keyboard: ↑/↓ to move, Enter to open, Ctrl+Enter to reveal in folder, Ctrl+Shift+C to copy path | — |
 | A6.5 | Ranking: exact name > name prefix > word start > substring > parent folder; recent files get a small boost | Unit-tested. |
 | A6.6 | **Typo tolerance for content search**: when the exact words find fewer than 5 documents, words of 5+ letters also match words one edit away (the 4 most common matches each). Exact matches rank first; a quoted query stays exact. | Phase 8. Names (Phase 9): when exact name search finds fewer than 5 results, words of 4+ letters also match one edit away, listed after the exact results. |
-| A6.7 | Semantic search ("documents about employee onboarding") using local embeddings | P2. |
+| A6.7 | Semantic search ("documents about employee onboarding") using local embeddings | Phase 13: see A12.7. |
 
 ### A7. AI chat: right panel, tab 3 (P0, Phase 4)
 | # | Feature | Acceptance criteria |
@@ -171,6 +171,17 @@ Everything works without a mouse, and the shortcut sheet opens with F1 (or Ctrl+
 | A7.8 | **Streaming answers**; Stop button; chat history saved locally; "New chat" | Streaming: Phase 8 (OpenAI-compatible SSE; a provider that answers in one piece still works). |
 
 ---
+
+### A12. Search language, tags, smart folders, catch-up, OCR and meaning search (P1, Phase 13)
+| # | Feature | Acceptance criteria |
+|---|---|---|
+| A12.1 | **Search language.** Every space-separated part must match (AND). `OR` or `\|` between parts means either. `-word` or `NOT word` excludes. Filters: `ext:pdf,docx`, `*.png`, `type:folder\|file\|image\|video\|audio\|document\|archive\|code`, `size:>5MB`, `size:<100KB`, `size:1MB..10MB`, `size:empty`, `modified:today\|yesterday\|thisweek\|lastweek\|thismonth\|lastmonth\|thisyear\|lastyear`, `modified:2026-03`, `modified:2025`, `modified:>2026-01-15`, `modified:<2026-01-15` (`date:` is the same), `tag:name` | Same rules for name search, content search (filters apply to the file of each document hit), smart folders and the AI's search tool. Unit-tested. A bad filter value is treated as a plain word. |
+| A12.2 | **Plain-English filters.** Phrases such as "PDFs from last month over 5 MB", "photos from 2025", "videos bigger than 1 GB", "documents edited yesterday" are turned into the filters above, locally (no AI call) | Only when the text contains a time or size phrase, or a kind word together with "from/since/over/under/bigger/smaller/edited/modified". The search shows an "Interpreted as …" line with the filters, and "Search the words instead" undoes it. |
+| A12.3 | **Tags.** Up to 8 colours (red, orange, yellow, green, blue, purple, grey, pink), each with a name the user can change. Assign with Ctrl+G or "Tags…" in the right-click menu (many items at once). Tagged items show coloured dots after the name, and a Tags column is available. | Stored in P6's data folder (`tags.json`), never in the files. Survive renames and moves done in P6 at once, and those done outside P6 (Explorer, `mv`) at the next start or when the index notices: P6 finds the file again by its file ID (Windows) or inode (Linux) plus size. Settings → Tags: rename, recolour, remove, export as JSON. |
+| A12.4 | **Smart folders.** "Save as smart folder…" in the search panel stores the query (with its scope). Smart folders are listed in the tree under SMART FOLDERS and open like a folder whose items are the results, with a Folder column. | Updated when the index changes or tags change. Paste, New folder and Terminal are not offered there. Rename or delete from the tree's right-click menu. |
+| A12.5 | **Catch-up at start (Windows, NTFS).** P6 keeps the position of each indexed drive's change journal. At start it reads what changed while P6 was closed and updates only those entries. | No admin rights needed. When the journal was reset or wrapped, or the drive isn't NTFS, P6 falls back to the old rule (rescan a root not checked within 12 h). |
+| A12.6 | **OCR (off by default).** Settings → Index → "Read text in pictures and scanned PDFs". Windows uses the built-in Windows OCR; Linux uses `tesseract` if installed. | Local only. Runs after normal text indexing, at low priority, up to 20 pages per PDF. Text found this way is searchable like any other document text. |
+| A12.7 | **Meaning search (off by default).** Settings → Index → "Search by meaning". The first time, P6 downloads a 30 MB open model (potion-base-8M, MIT), checking its SHA-256. "Documents about X" then also finds documents that use different words. | Runs on this computer only; no text leaves it. Results appear as a third group "Related documents", after exact matches. The model can be removed in Settings. |
 
 ## B. Other features
 

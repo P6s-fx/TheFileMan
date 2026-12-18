@@ -55,6 +55,7 @@ const GROUPS: [string, [string, string][]][] = [
       ['Click / Shift+click a column', 'Sort by it / then by it (up to 3 keys); right-click the header to choose columns'],
       ['Ctrl+Shift+B', 'Calculate folder sizes in this folder'],
       ['Ctrl+Shift+S', 'Add the selection to the Shelf'],
+      ['Ctrl+G', 'Tags: tag or untag the selection (keys 1–8 in the dialog)'],
       ['Ctrl+Alt+S', 'Open the Shelf (copy or move what is on it here)'],
     ],
   ],

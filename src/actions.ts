@@ -4,6 +4,7 @@ import { confirmDialog, modal, sticky, toast } from './dialogs';
 import { extOf, viewKind, type OpenHow } from './filetypes';
 import { baseName, h, parentOf, samePath } from './dom';
 import { addRecent } from './recent';
+import { isSmart, smartEntries } from './smart';
 import { activePane, clipboard, cwd, entries, history, osClip, panes, selection, settings, updateSettings, type PaneId, type ViewMode } from './store';
 
 /** Hooks filled in by UI modules (avoids import cycles). */
@@ -39,7 +40,8 @@ export const navigate = async (path: string, push = true, which: PaneId = active
     if (seq === loadSeq[which]) note = sticky(`Opening ${baseName(path) || path}…`);
   }, 400);
   try {
-    const list = await api.listDir(path, settings.get().showHidden);
+    const smart = isSmart(path);
+    const list = smart ? await smartEntries(path) : await api.listDir(path, settings.get().showHidden);
     if (seq !== loadSeq[which]) return false; // a newer navigation won
     const prev = P.cwd.get();
     if (push && prev && !samePath(prev, path)) {
@@ -50,7 +52,7 @@ export const navigate = async (path: string, push = true, which: PaneId = active
     P.cwd.set(path);
     P.entries.set(list);
     if (which === activePane.get()) ui.revealInTree(path);
-    api.watchDir(path, which).catch(() => {});
+    if (!smart) api.watchDir(path, which).catch(() => {});
     return true;
   } catch (e) {
     if (seq === loadSeq[which]) toast(errText(e), 'error');
@@ -68,7 +70,7 @@ export const refresh = async (which: PaneId = activePane.get()): Promise<void> =
   if (!dir) return;
   try {
     const seq = loadSeq[which];
-    const list = await api.listDir(dir, settings.get().showHidden);
+    const list = isSmart(dir) ? await smartEntries(dir) : await api.listDir(dir, settings.get().showHidden);
     if (seq !== loadSeq[which] || !samePath(dir, P.cwd.get())) return; // the user moved on
     const keep = new Set(list.map((e) => e.path));
     P.selection.set(new Set([...P.selection.get()].filter((p) => keep.has(p))));
@@ -93,6 +95,7 @@ export const goForward = (): void => {
 };
 
 export const goUp = (): void => {
+  if (isSmart(cwd.get())) return;
   const p = parentOf(cwd.get());
   if (p) void navigate(p);
 };
@@ -209,8 +212,15 @@ export const checkOsClip = (): void =>
     if (!has && osSynced) clipboard.set(null);
   }, () => {});
 
+/** A smart folder is a search, not a place: nothing can be put "here". */
+export const realFolder = (dir: string): boolean => {
+  if (!isSmart(dir)) return true;
+  toast('A smart folder shows search results. Open a real folder to do this.');
+  return false;
+};
+
 export const paste = async (dest = cwd.get()): Promise<void> => {
-  if (!dest) return;
+  if (!dest || !realFolder(dest)) return;
   // The system clipboard is the source of truth, as in Explorer: files copied in
   // another app paste here; P6's own copy is the fallback if it can't be read.
   let clip = clipboard.get();
@@ -235,7 +245,7 @@ let working = false;
 
 export const moveOrCopy = async (paths: string[], dest: string, isMove: boolean): Promise<void> => {
   // Guards only the asking part (a held key or a second drop); the copy itself is a job.
-  if (working) return;
+  if (working || !realFolder(dest)) return;
   working = true;
   try {
     await import('./jobs').then((m) => m.startTransfer(paths, dest, isMove));
@@ -275,7 +285,7 @@ export const deleteSel = async (permanent: boolean): Promise<void> => {
 
 export const newFolder = async (): Promise<void> => {
   const dir = cwd.get();
-  if (!dir) return;
+  if (!dir || !realFolder(dir)) return;
   try {
     const e = await api.createFolder(dir, 'New folder');
     await refresh();
@@ -288,7 +298,7 @@ export const newFolder = async (): Promise<void> => {
 
 export const newTextFile = async (): Promise<void> => {
   const dir = cwd.get();
-  if (!dir) return;
+  if (!dir || !realFolder(dir)) return;
   try {
     const e = await api.createFile(dir, 'New text file.txt');
     await refresh();
@@ -383,7 +393,7 @@ export const properties = (path: string): Promise<void> => import('./props').the
 export const selectAll = (): void => selection.set(new Set(entries.get().map((e) => e.path)));
 
 export const terminalHere = (dir = cwd.get()): void => {
-  if (dir) ui.openTerminal(dir);
+  if (dir && realFolder(dir)) ui.openTerminal(dir);
 };
 
 /** Show `path` in the file list: open its folder and select it. */

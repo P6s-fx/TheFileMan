@@ -32,6 +32,14 @@
   --border-strong: #3a3d44;
   --danger: #ef5b5b;
   --ok: #3fb97a;
+  --tag-red: #e5534b;
+  --tag-orange: #e0823d;
+  --tag-yellow: #d9b43a;
+  --tag-green: #46a758;
+  --tag-blue: #4c8bf5;
+  --tag-purple: #9a6dd7;
+  --tag-grey: #8b8f98;
+  --tag-pink: #e05f9d;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   color-scheme: dark;
 }
@@ -50,6 +58,14 @@
   --border-strong: #cdd1d7;
   --danger: #d1242f;
   --ok: #1a7f37;
+  --tag-red: #d1242f;
+  --tag-orange: #c4621a;
+  --tag-yellow: #b08800;
+  --tag-green: #1a7f37;
+  --tag-blue: #0969da;
+  --tag-purple: #8250df;
+  --tag-grey: #6e7781;
+  --tag-pink: #bf3989;
   --shadow: 0 8px 24px rgba(20, 24, 31, 0.14);
   color-scheme: light;
 }
@@ -3010,4 +3026,111 @@ kbd {
   display: flex;
   gap: 8px;
   padding: 8px 10px 10px;
+}
+
+/* ── Tags, smart folders, search language (A12) ─────────────────────────── */
+.tag-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.tag-dot.big {
+  width: 10px;
+  height: 10px;
+  margin: 0 3px;
+}
+.tags {
+  display: inline-flex;
+  gap: 3px;
+  flex: none;
+}
+.tags[hidden] {
+  display: none;
+}
+/* Grid views: dots in the item's top corner. */
+.list-body:not(.v-details) .row > .tags {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--bg);
+}
+.tag-dialog {
+  display: grid;
+  gap: 4px;
+  min-width: 260px;
+}
+.tag-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 2px;
+}
+.tag-choice kbd {
+  margin-left: auto;
+  color: var(--fg-faint);
+  font: inherit;
+  font-size: 11px;
+}
+.smart-dialog {
+  display: grid;
+  gap: 10px;
+  min-width: min(420px, 80vw);
+}
+.link-btn {
+  background: none;
+  border: 0;
+  padding: 2px 4px;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.link-btn:hover {
+  text-decoration: underline;
+}
+.sr-interp {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 12px 6px;
+  font-size: 12px;
+}
+.sr-chip {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  font-size: 11px;
+}
+.crumb-static {
+  cursor: default;
+}
+.tag-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.tag-row .ai-input {
+  max-width: 220px;
+}
+.tag-row .set-hint {
+  min-width: 64px;
+}
+.row .c-folder {
+  direction: rtl;
+  text-align: left;
+}
+.set-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: -4px 0 8px;
+}
+.set-status:not(:has(.set-hint:not(:empty), .btn:not([hidden]))) {
+  display: none;
 }

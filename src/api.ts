@@ -75,6 +75,19 @@ export interface IndexStatus {
   include_hidden: boolean;
   builtin_excludes: string[];
   private: string[];
+  /** Text in pictures and scanned PDFs (A12.6). */
+  ocr: boolean;
+  ocr_available: boolean;
+  ocr_pending: number;
+  /** Search by meaning (A12.7). */
+  semantic: { enabled: boolean; model: boolean; docs: number; downloading: number | null; error: string | null };
+}
+export interface SemanticHit {
+  path: string;
+  name: string;
+  modified: number;
+  snippet: string;
+  score: number;
 }
 export interface NameHit {
   path: string;
@@ -360,6 +373,19 @@ export const api = {
     invoke<NameHit[]>('search_names', { query, scope, limit }),
   searchContent: (query: string, scope: string | null, limit = 50) =>
     invoke<ContentHit[]>('search_content', { query, scope, limit }),
+  /** Plain-English filters → [query in the search language, the filters]. */
+  searchInterpret: (text: string) => invoke<[string, string[]] | null>('search_interpret', { text }),
+  searchSemantic: (query: string, scope: string | null, limit = 10) => invoke<SemanticHit[]>('search_semantic', { query, scope, limit }),
+  indexFeaturesSet: (ocr: boolean, semantic: boolean) => invoke<void>('index_features_set', { ocr, semantic }),
+  semanticRemove: () => invoke<void>('semantic_remove'),
+  /** Items of a saved search, as folder entries. */
+  smartList: (query: string, scope: string | null) => invoke<Entry[]>('smart_list', { query, scope }),
+  tagsGet: () => invoke<{ names: string[]; colors: string[]; items: [string, number][] }>('tags_get'),
+  tagsSet: (paths: string[], add: number, remove: number) => invoke<void>('tags_set', { paths, add, remove }),
+  tagsNamesSet: (names: string[]) => invoke<void>('tags_names_set', { names }),
+  tagsClear: (bit: number) => invoke<void>('tags_clear', { bit }),
+  tagsExport: (path: string) => invoke<void>('tags_export', { path }),
+  tagsHeal: (paths: string[]) => invoke<void>('tags_heal', { paths }),
   listShells: () => invoke<ShellInfo[]>('list_shells'),
   ptyOpen: (cwd: string, cols: number, rows: number, shell?: string) =>
     invoke<{ id: number; shell: ShellInfo }>('pty_open', { cwd, cols, rows, shell: shell || null }),

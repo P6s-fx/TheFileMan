@@ -195,5 +195,9 @@ export const buildIndexPanel = (): HTMLElement => {
   indexStatus.sub(paintHere);
   cwd.sub(paintHere);
   indexProgress.sub(() => paintProgress(indexProgress.get()));
+  // The panel loads on first use, usually after the first status arrived: draw it now.
+  paint();
+  paintHere();
+  paintProgress(indexProgress.get());
   return root;
 };

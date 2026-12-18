@@ -88,6 +88,10 @@ pub struct IndexSettings {
     pub private: Vec<String>,
     /// root → last finished index (ms since epoch).
     pub last_indexed: HashMap<String, i64>,
+    /// Read text in pictures and scanned PDFs (A12.6).
+    pub ocr: bool,
+    /// Search by meaning (A12.7).
+    pub semantic: bool,
 }
 
 impl IndexSettings {
@@ -215,6 +219,11 @@ pub struct Status {
     pub builtin_excludes: Vec<String>,
     /// Folders never given to the AI.
     pub private: Vec<String>,
+    pub ocr: bool,
+    pub ocr_available: bool,
+    /// Pictures and scanned PDFs waiting for OCR.
+    pub ocr_pending: usize,
+    pub semantic: crate::semantic::Status,
 }
 
 enum Task {
@@ -223,6 +232,10 @@ enum Task {
     /// Finish text indexing from the stored name list, without walking the disk.
     Content(String),
     Changed(HashSet<PathBuf>),
+    /// Re-link tagged items under these paths (None = all).
+    HealTags(Option<Vec<String>>),
+    /// Read a drive's change journal since the saved position (A12.5).
+    Catchup(String, crate::usn::Cursor, Vec<String>),
 }
 
 // ── Indexer ─────────────────────────────────────────────────────────────────
@@ -231,6 +244,18 @@ pub struct Indexer {
     dir: PathBuf,
     pub names: RwLock<NameIndex>,
     pub content: Option<ContentIndex>,
+    pub tags: crate::tags::Tags,
+    /// Journal positions to write at the next names.bin save.
+    usn_next: Mutex<HashMap<String, crate::usn::Cursor>>,
+    pub semantic: crate::semantic::Semantic,
+    /// Wakes the meaning-search worker (coalesced).
+    sem_tx: Mutex<Option<Sender<()>>>,
+    ocr_tx: Mutex<Option<Sender<Item>>>,
+    /// Paths queued for OCR (no duplicates).
+    ocr_queued: Mutex<HashSet<String>>,
+    /// path → modified time already through OCR (found text or not).
+    ocr_done: Mutex<HashMap<String, i64>>,
+    ocr_available: std::sync::OnceLock<bool>,
     settings: Mutex<IndexSettings>,
     progress: Mutex<Option<Progress>>,
     queued: Mutex<Vec<String>>,
@@ -274,10 +299,22 @@ impl Indexer {
         let log = if read_only { None } else { std::fs::OpenOptions::new().create(true).append(true).open(&log_path).ok() };
         let threads = std::thread::available_parallelism().map(|n| n.get().saturating_sub(1).max(1)).unwrap_or(2);
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("p6-index-{i}")).build().expect("index thread pool");
+        let tags = crate::tags::Tags::open(Some(dir.join("tags.json")));
+        let semantic = crate::semantic::Semantic::open(&dir);
+        let ocr_done: HashMap<String, i64> =
+            std::fs::File::open(dir.join("ocr.bin")).ok().and_then(|f| bincode::deserialize_from(std::io::BufReader::new(f)).ok()).unwrap_or_default();
         Arc::new(Indexer {
             dir,
             names: RwLock::new(names),
             content,
+            tags,
+            usn_next: Mutex::new(HashMap::new()),
+            semantic,
+            sem_tx: Mutex::new(None),
+            ocr_tx: Mutex::new(None),
+            ocr_queued: Mutex::new(HashSet::new()),
+            ocr_done: Mutex::new(ocr_done),
+            ocr_available: std::sync::OnceLock::new(),
             settings: Mutex::new(settings),
             progress: Mutex::new(None),
             queued: Mutex::new(Vec::new()),
@@ -323,6 +360,8 @@ impl Indexer {
                             }
                         }
                         Ok(Task::Changed(paths)) => me.apply_changes(paths),
+                        Ok(Task::HealTags(under)) => me.heal_tags(under.as_deref()),
+                        Ok(Task::Catchup(vol, c, roots)) => me.catch_up(&vol, c, roots),
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
@@ -344,18 +383,354 @@ impl Indexer {
             let s = self.settings.lock();
             (s.roots.clone(), s.last_indexed.clone())
         };
-        let now = chrono::Utc::now().timestamp_millis();
+        // On NTFS drives with a saved journal position, read only what changed
+        // while P6 was closed (A12.5); the indexer thread falls back to the
+        // rules below when the journal can't answer.
+        let cursors = self.load_cursors();
+        let mut catchup: HashMap<String, Vec<String>> = HashMap::new();
         for r in roots {
             self.watch_root(&r);
             let known = self.names.read().stats_under(&r);
             let has_names = known.0 + known.1 > 0;
-            match done.get(&r) {
-                Some(&t) if has_names && now - t < FRESH_FOR_MS => self.log(&format!("start-up: {r} is current (checked {} min ago), watching only", (now - t) / 60_000)),
-                None if has_names => self.queue(&r, Task::Content(r.clone())),
-                _ => self.queue_scan(&r),
+            if !done.contains_key(&r) && has_names {
+                self.queue(&r, Task::Content(r.clone()));
+            }
+            match crate::usn::volume_of(&r) {
+                Some(v) if has_names && done.contains_key(&r) && cursors.contains_key(&v) => catchup.entry(v).or_default().push(r),
+                _ => self.start_root(&r, done.get(&r).copied(), has_names),
             }
         }
+        for (vol, rs) in catchup {
+            let c = cursors[&vol];
+            self.send(Task::Catchup(vol, c, rs));
+        }
+        // Positions for the next save (written only once no walk is pending).
+        self.note_cursors();
+        if !self.tags.is_empty() {
+            self.send(Task::HealTags(None));
+        }
+        self.start_workers();
+        self.after_text_change();
         self.emit_status();
+    }
+
+    // ── OCR and meaning search: their own low-priority threads ────────────────
+
+    fn start_workers(self: &Arc<Self>) {
+        let (stx, srx) = mpsc::channel::<()>();
+        *self.sem_tx.lock() = Some(stx);
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new().name("p6-semantic".into()).spawn(move || {
+            while srx.recv().is_ok() {
+                while srx.try_recv().is_ok() {} // coalesce
+                me.semantic_sync();
+            }
+        });
+        let (otx, orx) = mpsc::channel::<Item>();
+        *self.ocr_tx.lock() = Some(otx);
+        let me = Arc::clone(self);
+        let _ = std::thread::Builder::new().name("p6-ocr".into()).spawn(move || {
+            let mut since = 0usize;
+            loop {
+                let it = match orx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(it) => Some(it),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
+                if let Some(it) = it {
+                    me.ocr_one(&it);
+                    me.ocr_queued.lock().remove(&it.path);
+                    since += 1;
+                }
+                // Commit after a batch, or when the queue runs dry.
+                if since > 0 && (since >= 20 || me.ocr_queued.lock().is_empty()) {
+                    me.ocr_commit();
+                    since = 0;
+                }
+            }
+        });
+    }
+
+    /// The text index changed: bring meaning search up to date (when it's on).
+    fn after_text_change(&self) {
+        if self.settings.lock().semantic
+            && let Some(tx) = self.sem_tx.lock().as_ref()
+        {
+            let _ = tx.send(());
+        }
+    }
+
+    fn semantic_sync(&self) {
+        let Some(c) = &self.content else { return };
+        if !self.settings.lock().semantic {
+            return;
+        }
+        let Some(model) = self.semantic.model() else { return };
+        let t0 = Instant::now();
+        let docs = c.docs();
+        let known = self.semantic.known();
+        let keys: HashSet<String> = docs.keys().map(|p| crate::names::key(p)).collect();
+        let gone: Vec<String> = known.keys().filter(|k| !keys.contains(*k)).cloned().collect();
+        if !gone.is_empty() {
+            self.semantic.remove(&gone);
+        }
+        let mut n = 0usize;
+        for (p, mt) in docs {
+            if known.get(&crate::names::key(&p)) == Some(&mt) {
+                continue;
+            }
+            if !self.settings.lock().semantic {
+                break;
+            }
+            let body = c.stored_text(&p).unwrap_or_default();
+            let name = Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            self.semantic.upsert(&model, &p, &name, &body, mt);
+            n += 1;
+            if n.is_multiple_of(2000) {
+                self.semantic.save();
+                self.emit_status();
+            }
+        }
+        self.semantic.save();
+        if n > 0 || !gone.is_empty() {
+            self.log(&format!("meaning search: {n} documents added or updated, {} removed in {} ms", gone.len(), t0.elapsed().as_millis()));
+        }
+        self.emit_status();
+    }
+
+    /// Queue every indexed picture and scanned PDF that hasn't been through OCR.
+    fn ocr_scan(&self) {
+        let roots = self.settings.lock().roots.clone();
+        let items: Vec<Item> = roots.iter().flat_map(|r| self.names.read().items_under(r)).collect();
+        self.ocr_queue(items);
+    }
+
+    /// Queue those of `items` that need OCR.
+    fn ocr_queue(&self, items: Vec<Item>) {
+        let Some(c) = &self.content else { return };
+        if !self.settings.lock().ocr || !*self.ocr_available.get_or_init(crate::ocr::available) {
+            return;
+        }
+        let rules = Rules::from(&self.settings.lock());
+        let done = self.ocr_done.lock().clone();
+        let mut picked: Vec<Item> = vec![];
+        {
+            for it in items {
+                if it.is_dir || it.size > extract::MAX_FILE_BYTES || it.size < 2048 || done.get(&it.path) == Some(&it.mtime) {
+                    continue;
+                }
+                let name = it.name();
+                let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
+                let pdf = ext == "pdf";
+                if !(pdf || crate::ocr::is_picture(&ext)) || rules.sensitive(name) {
+                    continue;
+                }
+                // A PDF with real text needs no OCR.
+                if pdf && c.stored_text(&it.path).is_some_and(|t| t.trim().len() >= 80) {
+                    continue;
+                }
+                picked.push(it);
+            }
+        }
+        if picked.is_empty() {
+            return;
+        }
+        let tx = self.ocr_tx.lock().clone();
+        let Some(tx) = tx else { return };
+        let mut q = self.ocr_queued.lock();
+        let mut n = 0;
+        for it in picked {
+            if q.insert(it.path.clone()) {
+                let _ = tx.send(it);
+                n += 1;
+            }
+        }
+        drop(q);
+        if n > 0 {
+            self.log(&format!("OCR: {n} pictures and scanned PDFs queued"));
+            self.emit_status();
+        }
+    }
+
+    fn ocr_one(&self, it: &Item) {
+        if !self.settings.lock().ocr {
+            return;
+        }
+        let Some(c) = &self.content else { return };
+        // Still there and unchanged?
+        if std::fs::metadata(&it.path).map(|m| fsops::mtime_ms(&m)).ok() != Some(it.mtime) {
+            return;
+        }
+        let path = PathBuf::from(&it.path);
+        let text = std::panic::catch_unwind(move || crate::ocr::read(&path)).ok().flatten();
+        if let Some(t) = text {
+            // Keep any real text a PDF had, then the recognised text.
+            let before = c.stored_text(&it.path).unwrap_or_default();
+            let body = if before.trim().is_empty() { t } else { format!("{before}\n{t}") };
+            if let Err(e) = c.upsert(&it.path, it.name(), &body, it.mtime) {
+                self.log(&format!("index write failed: {}: {e}", it.path));
+            }
+        }
+        self.ocr_done.lock().insert(it.path.clone(), it.mtime);
+    }
+
+    fn ocr_commit(&self) {
+        if let Some(c) = &self.content {
+            let _ = c.commit();
+        }
+        let done = self.ocr_done.lock().clone();
+        let f = self.dir.join("ocr.bin");
+        let tmp = f.with_extension("tmp");
+        if let Ok(w) = std::fs::File::create(&tmp)
+            && bincode::serialize_into(std::io::BufWriter::new(w), &done).is_ok()
+        {
+            let _ = std::fs::rename(&tmp, &f);
+        }
+        self.emit_status();
+        self.after_text_change();
+    }
+
+    /// Turn OCR and meaning search on or off. Meaning search downloads its
+    /// model the first time (progress in the status).
+    pub fn set_features(self: &Arc<Self>, ocr: bool, semantic: bool) {
+        {
+            let mut s = self.settings.lock();
+            s.ocr = ocr;
+            s.semantic = semantic;
+        }
+        self.save_settings();
+        if ocr {
+            let me = Arc::clone(self);
+            std::thread::spawn(move || me.ocr_scan());
+        }
+        if semantic && !self.semantic.status.lock().model && self.semantic.status.lock().downloading.is_none() {
+            let me = Arc::clone(self);
+            self.semantic.status.lock().downloading = Some(0.0);
+            std::thread::spawn(move || {
+                let last = Mutex::new(Instant::now());
+                let r = me.semantic.download(|f| {
+                    me.semantic.status.lock().downloading = Some(f);
+                    let mut l = last.lock();
+                    if l.elapsed() > Duration::from_millis(300) {
+                        *l = Instant::now();
+                        me.emit_status();
+                    }
+                });
+                {
+                    let mut st = me.semantic.status.lock();
+                    st.downloading = None;
+                    st.error = r.as_ref().err().cloned();
+                }
+                if let Err(e) = &r {
+                    me.log(&format!("meaning search: model download failed: {e}"));
+                }
+                me.emit_status();
+                me.after_text_change();
+            });
+        } else {
+            self.after_text_change();
+        }
+        self.emit_status();
+    }
+
+    pub fn semantic_on(&self) -> bool {
+        self.settings.lock().semantic
+    }
+
+    /// Remove the meaning-search model and vectors.
+    pub fn remove_semantic(&self) {
+        self.settings.lock().semantic = false;
+        self.save_settings();
+        self.semantic.wipe();
+        self.emit_status();
+    }
+
+    /// The start-up rule without a change journal: a root checked within 12 h is
+    /// only watched; others are walked again.
+    fn start_root(&self, r: &str, done: Option<i64>, has_names: bool) {
+        let now = chrono::Utc::now().timestamp_millis();
+        match done {
+            Some(t) if has_names && now - t < FRESH_FOR_MS => self.log(&format!("start-up: {r} is current (checked {} min ago), watching only", (now - t) / 60_000)),
+            None if has_names => {} // text resume already queued
+            _ => self.queue_scan(r),
+        }
+    }
+
+    fn load_cursors(&self) -> HashMap<String, crate::usn::Cursor> {
+        std::fs::read(self.dir.join("usn.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    /// Journal positions of the drives holding index roots, read now. They are
+    /// written at the *next* save of the name index, so a saved position never
+    /// runs ahead of the saved names (re-reading a little is harmless).
+    fn note_cursors(&self) {
+        let vols: HashSet<String> = self.settings.lock().roots.iter().filter_map(|r| crate::usn::volume_of(r)).collect();
+        let mut m = HashMap::new();
+        for v in vols {
+            if let Some(c) = crate::usn::cursor(&v) {
+                m.insert(v, c);
+            }
+        }
+        *self.usn_next.lock() = m;
+    }
+
+    fn catch_up(&self, vol: &str, c: crate::usn::Cursor, roots: Vec<String>) {
+        let t0 = Instant::now();
+        let prefixes: Vec<String> = roots.iter().map(|r| crate::names::dir_prefix(r)).collect();
+        match crate::usn::changes_since(vol, c, &prefixes, Duration::from_secs(20)) {
+            Ok((dirs, records)) => {
+                // Each changed folder: what's on disk now plus what the index had.
+                let keys: HashSet<String> = dirs.iter().map(|d| crate::names::key(&d.to_string_lossy())).collect();
+                let mut paths: HashSet<PathBuf> = self.names.read().children_of(&keys).into_iter().map(PathBuf::from).collect();
+                for d in &dirs {
+                    paths.insert(d.clone());
+                    if let Ok(rd) = std::fs::read_dir(d) {
+                        paths.extend(rd.flatten().map(|e| e.path()));
+                    }
+                }
+                let n = paths.len();
+                self.apply_changes(paths);
+                self.log(&format!(
+                    "start-up: {vol} caught up from the change journal: {records} records, {} folders, {n} entries checked in {} ms",
+                    dirs.len(),
+                    t0.elapsed().as_millis()
+                ));
+                if !self.tags.is_empty() {
+                    self.heal_tags(None);
+                }
+            }
+            Err(e) => {
+                self.log(&format!("start-up: {vol} journal catch-up not possible ({e}); using the 12-hour rule"));
+                let done = self.settings.lock().last_indexed.clone();
+                for r in roots {
+                    self.start_root(&r, done.get(&r).copied(), true);
+                }
+            }
+        }
+        self.note_cursors();
+    }
+
+    /// Re-link tagged items that were renamed or moved by another program.
+    pub fn heal_tags(&self, under: Option<&[String]>) {
+        let n = self.tags.heal(&self.names.read(), under);
+        if n > 0 {
+            self.log(&format!("tags: re-linked {n} moved item(s)"));
+            if let Some(app) = self.app() {
+                let _ = app.emit("tags-changed", ());
+            }
+        }
+    }
+
+    /// Ask the indexer thread to re-link tags (or do it here when it isn't running).
+    pub fn heal_tags_later(&self, under: Vec<String>) {
+        if self.tags.is_empty() {
+            return;
+        }
+        if self.tx.lock().is_some() {
+            self.send(Task::HealTags(Some(under)));
+        } else {
+            self.heal_tags(Some(&under));
+        }
     }
 
     fn app(&self) -> Option<AppHandle> {
@@ -396,7 +771,26 @@ impl Indexer {
             && let Err(e) = self.names.read().save(&self.dir.join("names.bin"))
         {
             self.log(&format!("could not save names.bin: {e}"));
+            return;
         }
+        // While a walk is queued or running the saved names are behind the disk
+        // in ways the journal can't describe: keep the old position.
+        if !self.queued.lock().is_empty() || self.progress.lock().is_some() {
+            return;
+        }
+        // The positions noted at the previous save are now covered by names.bin.
+        let noted = std::mem::take(&mut *self.usn_next.lock());
+        if !noted.is_empty() {
+            let mut all = self.load_cursors();
+            all.extend(noted);
+            if let Ok(b) = serde_json::to_vec(&all) {
+                let tmp = self.dir.join("usn.tmp");
+                if std::fs::write(&tmp, b).is_ok() {
+                    let _ = std::fs::rename(&tmp, self.dir.join("usn.json"));
+                }
+            }
+        }
+        self.note_cursors();
     }
 
     pub fn shutdown(&self) {
@@ -452,6 +846,10 @@ impl Indexer {
             include_hidden: s.include_hidden,
             private: s.private,
             builtin_excludes: BUILTIN_EXCLUDES.iter().map(|s| s.to_string()).collect(),
+            ocr: s.ocr,
+            ocr_available: *self.ocr_available.get_or_init(crate::ocr::available),
+            ocr_pending: self.ocr_queued.lock().len(),
+            semantic: crate::semantic::Status { enabled: s.semantic, ..self.semantic.status.lock().clone() },
         }
     }
 
@@ -777,6 +1175,10 @@ impl Indexer {
         }
         self.emit_progress(None);
         self.emit_status();
+        self.after_text_change();
+        if self.settings.lock().ocr {
+            self.ocr_scan();
+        }
     }
 
     /// Text stage only, from the names already in the index (no disk walk).
@@ -890,6 +1292,8 @@ impl Indexer {
     fn apply_changes(&self, paths: HashSet<PathBuf>) {
         let rules = Rules::from(&self.settings.lock());
         let mut touched = 0usize;
+        let mut gone: Vec<String> = vec![];
+        let mut changed: Vec<Item> = vec![];
         for p in paths {
             let ps = p.to_string_lossy().into_owned();
             let Some(root) = self.root_of(&ps) else { continue };
@@ -926,11 +1330,13 @@ impl Indexer {
                         }
                     } else {
                         self.index_content(&item, &rules);
+                        changed.push(item);
                     }
                 }
                 _ => {
                     // Gone (deleted or renamed away).
                     self.names.write().remove_tree(&ps);
+                    gone.push(ps.clone());
                     if let Some(c) = &self.content {
                         c.remove_tree(&ps);
                     }
@@ -944,6 +1350,15 @@ impl Indexer {
                 let _ = c.commit();
             }
             self.emit_status();
+        }
+        if !gone.is_empty() && !self.tags.is_empty() {
+            self.heal_tags(Some(&gone));
+        }
+        if touched > 0 {
+            self.after_text_change();
+            if self.settings.lock().ocr {
+                self.ocr_queue(changed);
+            }
         }
     }
 

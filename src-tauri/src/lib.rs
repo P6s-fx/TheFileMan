@@ -18,11 +18,17 @@ mod mcp;
 mod meta;
 mod names;
 mod netprobe;
+mod nlq;
+mod ocr;
 mod organise;
 mod pty;
+mod query;
+mod semantic;
+mod tags;
 mod thumbs;
 mod undo;
 mod updates;
+mod usn;
 mod viewer;
 mod watch;
 mod windows;
@@ -600,7 +606,8 @@ async fn search_names(idx: Idx<'_>, query: String, scope: Option<String>, limit:
     }
     let idx = idx.inner().clone();
     blocking(move || {
-        let q = names::Query::parse(&query);
+        let mut q = names::Query::parse(&query);
+        idx.tags.resolve(&mut q);
         Ok(idx.names.read().search(&q, scope.as_deref(), limit.unwrap_or(200).min(2000)))
     })
     .await
@@ -612,11 +619,153 @@ async fn search_content(idx: Idx<'_>, query: String, scope: Option<String>, limi
         return Err("Query too long".into());
     }
     let idx = idx.inner().clone();
-    blocking(move || match &idx.content {
-        Some(c) => c.search(&query, scope.as_deref(), limit.unwrap_or(50).min(500)).map_err(|e| e.to_string()),
-        None => Ok(vec![]),
+    blocking(move || {
+        let mut q = names::Query::parse(&query);
+        idx.tags.resolve(&mut q);
+        content_hits(&idx, &q, scope.as_deref(), limit.unwrap_or(50).min(500))
     })
     .await
+}
+
+/// Document hits for a parsed query: the words go to the text index, then
+/// every filter is checked against the file (A12.1).
+fn content_hits(idx: &indexer::Indexer, q: &query::Query, scope: Option<&str>, limit: usize) -> Res<Vec<content::ContentHit>> {
+    let Some(c) = &idx.content else { return Ok(vec![]) };
+    let text = q.text();
+    if text.is_empty() {
+        return Ok(vec![]); // only filters: that's a name search
+    }
+    let filtered = q.clauses.iter().any(|c| c.iter().any(|t| t.neg || !matches!(t.pred, query::Pred::Word(_))));
+    let hits = c.search(&text, scope, if filtered { limit * 6 } else { limit }).map_err(|e| e.to_string())?;
+    if !filtered {
+        return Ok(hits);
+    }
+    let names = idx.names.read();
+    Ok(hits.into_iter().filter(|h| names.get(&h.path).is_some_and(|it| q.matches_filters(&it.subject()))).take(limit).collect())
+}
+
+/// A smart folder's items (A12.4): name matches and document matches, as entries.
+#[tauri::command]
+async fn smart_list(idx: Idx<'_>, query: String, scope: Option<String>) -> Res<Vec<fsops::Entry>> {
+    if query.len() > 500 {
+        return Err("Query too long".into());
+    }
+    if let Some(s) = &scope {
+        abs(s)?;
+    }
+    let idx = idx.inner().clone();
+    blocking(move || {
+        let mut q = names::Query::parse(&query);
+        idx.tags.resolve(&mut q);
+        let mut paths: Vec<String> = idx.names.read().search(&q, scope.as_deref(), 5000).into_iter().map(|h| h.path).collect();
+        let mut seen: std::collections::HashSet<String> = paths.iter().map(|p| names::key(p)).collect();
+        for h in content_hits(&idx, &q, scope.as_deref(), 500)? {
+            if seen.insert(names::key(&h.path)) {
+                paths.push(h.path);
+            }
+        }
+        Ok(paths.iter().filter_map(|p| fsops::entry_for(std::path::Path::new(p))).collect())
+    })
+    .await
+}
+
+/// Plain-English filters (A12.2): the query in the search language, or None.
+#[tauri::command]
+fn search_interpret(text: String) -> Option<(String, Vec<String>)> {
+    if text.len() > 500 {
+        return None;
+    }
+    nlq::interpret(&text).map(|i| (i.query, i.filters))
+}
+
+/// OCR (A12.6) and meaning search (A12.7) on or off.
+#[tauri::command]
+fn index_features_set(idx: Idx<'_>, ocr: bool, semantic: bool) {
+    idx.set_features(ocr, semantic)
+}
+
+/// Remove the meaning-search model and everything computed with it.
+#[tauri::command]
+fn semantic_remove(idx: Idx<'_>) {
+    idx.remove_semantic()
+}
+
+/// Documents close in meaning to `query` (A12.7). Empty when meaning search is off.
+#[tauri::command]
+async fn search_semantic(idx: Idx<'_>, query: String, scope: Option<String>, limit: Option<usize>) -> Res<Vec<semantic::Hit>> {
+    if query.len() > 500 {
+        return Err("Query too long".into());
+    }
+    let idx = idx.inner().clone();
+    blocking(move || {
+        if !idx.semantic_on() {
+            return Ok(vec![]);
+        }
+        let mut q = names::Query::parse(&query);
+        idx.tags.resolve(&mut q);
+        let text = q.text().replace(['(', ')', '"'], " ").replace(" OR ", " ");
+        let limit = limit.unwrap_or(10).min(50);
+        // Filters (ext:, modified:, tag: …) apply to related documents too.
+        let filtered = q.clauses.iter().any(|c| c.iter().any(|t| t.neg || !matches!(t.pred, query::Pred::Word(_))));
+        let hits = idx.semantic.search(&text, scope.as_deref(), if filtered { limit * 8 } else { limit });
+        if !filtered {
+            return Ok(hits);
+        }
+        let names = idx.names.read();
+        Ok(hits.into_iter().filter(|h| names.get(&h.path).is_some_and(|it| q.matches_filters(&it.subject()))).take(limit).collect())
+    })
+    .await
+}
+
+// ── Tags (A12.3) ────────────────────────────────────────────────────────────
+
+#[tauri::command]
+fn tags_get(idx: Idx<'_>) -> tags::View {
+    idx.tags.view()
+}
+
+#[tauri::command]
+async fn tags_set(app: AppHandle, idx: Idx<'_>, paths: Vec<String>, add: u8, remove: u8) -> Res<()> {
+    abs_all(&paths)?;
+    if paths.len() > 100_000 {
+        return Err("Too many items".into());
+    }
+    let idx = idx.inner().clone();
+    blocking(move || idx.tags.set(&paths, add, remove)).await?;
+    let _ = app.emit("tags-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+fn tags_names_set(app: AppHandle, idx: Idx<'_>, names: Vec<String>) {
+    idx.tags.set_names(names);
+    let _ = app.emit("tags-changed", ());
+}
+
+#[tauri::command]
+fn tags_clear(app: AppHandle, idx: Idx<'_>, bit: u8) -> Res<()> {
+    if bit as usize >= tags::COLORS.len() {
+        return Err("Unknown tag".into());
+    }
+    idx.tags.clear(bit);
+    let _ = app.emit("tags-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+async fn tags_export(idx: Idx<'_>, path: String) -> Res<()> {
+    let p = std::path::PathBuf::from(abs(&path)?);
+    fsops::guard_writable(&p, false)?;
+    let json = idx.tags.export_json();
+    blocking(move || std::fs::write(&p, json).map_err(|e| fsops::friendly(e, &p))).await
+}
+
+/// A folder changed: re-link tagged items under it that were moved away.
+#[tauri::command]
+fn tags_heal(idx: Idx<'_>, paths: Vec<String>) -> Res<()> {
+    abs_all(&paths)?;
+    idx.heal_tags_later(paths);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1064,6 +1213,17 @@ pub fn run() {
             startup_path,
             search_names,
             search_content,
+            search_interpret,
+            search_semantic,
+            index_features_set,
+            semantic_remove,
+            smart_list,
+            tags_get,
+            tags_set,
+            tags_names_set,
+            tags_clear,
+            tags_export,
+            tags_heal,
             view_open,
             view_close,
             view_text,

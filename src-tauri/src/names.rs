@@ -31,6 +31,11 @@ impl Item {
         &self.lc[self.name_at as usize..]
     }
 
+    /// What a query filter needs to know about this entry.
+    pub fn subject(&self) -> crate::query::Subject<'_> {
+        Subject { name: self.name_lc(), key: &self.lc, is_dir: self.is_dir, size: self.size, mtime: self.mtime }
+    }
+
     pub fn name(&self) -> &str {
         let p = self.path.trim_end_matches(['/', '\\']);
         p.rsplit(['/', '\\']).next().unwrap_or(p)
@@ -66,110 +71,27 @@ pub fn dir_prefix(dir: &str) -> String {
     format!("{}/", key(dir).trim_end_matches('/'))
 }
 
-/// Parsed query: plain words plus optional filters.
-pub struct Query {
-    words: Vec<String>,
-    exts: Vec<String>,
-    only_dirs: bool,
-    only_files: bool,
-}
-
-impl Query {
-    pub fn parse(q: &str) -> Query {
-        let mut out = Query { words: vec![], exts: vec![], only_dirs: false, only_files: false };
-        for tok in q.split_whitespace() {
-            let t = tok.to_lowercase();
-            if let Some(e) = t.strip_prefix("ext:") {
-                out.exts.extend(e.split(',').map(|s| s.trim_start_matches('.').to_string()));
-            } else if let Some(e) = t.strip_prefix("*.") {
-                out.exts.push(e.to_string());
-            } else if t == "type:folder" || t == "type:dir" {
-                out.only_dirs = true;
-            } else if t == "type:file" {
-                out.only_files = true;
-            } else {
-                out.words.push(t.replace('\\', "/"));
-            }
-        }
-        out
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.words.is_empty() && self.exts.is_empty()
-    }
-}
-
-fn is_boundary(s: &str, at: usize) -> bool {
-    at == 0 || s[..at].chars().next_back().map(|c| !c.is_alphanumeric()).unwrap_or(true)
-}
-
-/// True when `a` and `b` differ by at most one insert, delete or substitution.
-fn within_one(a: &str, b: &str) -> bool {
-    if a.is_ascii() && b.is_ascii() {
-        // Fast path (most names): no allocation.
-        return within_one_slice(a.as_bytes(), b.as_bytes());
-    }
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    within_one_slice(&a, &b)
-}
-
-fn within_one_slice<T: PartialEq>(a: &[T], b: &[T]) -> bool {
-    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    if long.len() - short.len() > 1 {
-        return false;
-    }
-    let mut i = 0;
-    while i < short.len() && short[i] == long[i] {
-        i += 1;
-    }
-    if i == short.len() {
-        true // equal, or one extra char at the end
-    } else if short.len() == long.len() {
-        short[i + 1..] == long[i + 1..]
-    } else {
-        short[i..] == long[i + 1..]
-    }
-}
-
-/// Typo fallback: some word of the name is within one edit of `w`.
-fn fuzzy_word(name: &str, w: &str) -> bool {
-    // Byte lengths more than 4 apart can never be one edit away (a char is at most 4 bytes).
-    w.chars().count() >= 4 && name.split(|c: char| !c.is_alphanumeric()).any(|x| x.len().abs_diff(w.len()) <= 4 && within_one(x, w))
-}
+pub use crate::query::Query;
+use crate::query::{Pred, Subject};
 
 fn score(item: &Item, q: &Query, now_ms: i64, fuzzy: bool) -> Option<i32> {
     if item.path.is_empty() {
         return None; // tombstone
     }
-    if q.only_dirs && !item.is_dir || q.only_files && item.is_dir {
-        return None;
-    }
     let name = item.name_lc();
-    if !q.exts.is_empty() {
-        let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
-        if item.is_dir || !q.exts.iter().any(|e| e == ext) {
-            return None;
-        }
-    }
+    let subj = Subject { name, key: &item.lc, is_dir: item.is_dir, size: item.size, mtime: item.mtime };
     let mut s: i32 = 0;
-    for w in &q.words {
-        if let Some(pos) = name.find(w.as_str()) {
-            s += 40;
-            if pos == 0 {
-                s += 30;
-            } else if is_boundary(name, pos) {
-                s += 15;
-            }
-        } else if item.lc.contains(w.as_str()) {
-            s += 8; // matched a parent folder name
-        } else if fuzzy && fuzzy_word(name, w) {
-            s += 20;
-        } else {
-            return None;
+    for clause in &q.clauses {
+        let mut best: Option<i32> = None;
+        for t in clause {
+            let r = if t.neg { q.term_matches(t, &subj) } else { q.pred_score(&t.pred, &subj, fuzzy) };
+            best = best.max(r);
         }
+        s += best?;
     }
-    if !q.words.is_empty() {
-        let joined = q.words.join(" ");
+    let words: Vec<&str> = q.must_words().collect();
+    if !words.is_empty() {
+        let joined = words.join(" ");
         let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
         if name == joined || stem == joined {
             s += 200;
@@ -188,6 +110,10 @@ fn score(item: &Item, q: &Query, now_ms: i64, fuzzy: bool) -> Option<i32> {
         _ => 0,
     };
     Some(s)
+}
+
+fn has_long_word(q: &Query) -> bool {
+    q.clauses.iter().flatten().any(|t| !t.neg && matches!(&t.pred, Pred::Word(w) if w.chars().count() >= 4))
 }
 
 impl NameIndex {
@@ -271,6 +197,30 @@ impl NameIndex {
         self.by_path.get(&key(path)).map(|&i| &self.items[i])
     }
 
+    /// Paths of the entries directly inside any of `dirs` (given as `key`s).
+    pub fn children_of(&self, dirs: &std::collections::HashSet<String>) -> Vec<String> {
+        if dirs.is_empty() {
+            return vec![];
+        }
+        self.items.par_iter().filter(|it| !it.path.is_empty() && it.name_at > 0 && dirs.contains(&it.lc[..it.name_at as usize - 1])).map(|it| it.path.clone()).collect()
+    }
+
+    /// Paths that could be `name` after a rename or move: the same name, or
+    /// (files with content) the same size. Same-name entries come first.
+    pub fn candidates(&self, name_lc: &str, size: u64, is_dir: bool, limit: usize) -> Vec<String> {
+        let mut v: Vec<(bool, &Item)> = self
+            .items
+            .par_iter()
+            .filter(|it| !it.path.is_empty() && it.is_dir == is_dir)
+            .filter_map(|it| {
+                let same_name = it.name_lc() == name_lc;
+                (same_name || (!is_dir && size > 0 && it.size == size)).then_some((same_name, it))
+            })
+            .collect();
+        v.sort_by_key(|(same, _)| !*same);
+        v.into_iter().take(limit).map(|(_, it)| it.path.clone()).collect()
+    }
+
     /// Drop tombstones and rebuild lookups (after big removals).
     pub fn compact(&mut self) {
         self.items.retain(|it| !it.path.is_empty());
@@ -283,7 +233,7 @@ impl NameIndex {
     pub fn search(&self, q: &Query, scope: Option<&str>, limit: usize) -> Vec<Hit> {
         const FEW: usize = 5;
         let mut hits = self.search_with(q, scope, limit, false);
-        if hits.len() < FEW.min(limit) && q.words.iter().any(|w| w.chars().count() >= 4) {
+        if hits.len() < FEW.min(limit) && has_long_word(q) {
             let seen: std::collections::HashSet<String> = hits.iter().map(|h| h.path.clone()).collect();
             let more = self.search_with(q, scope, limit, true);
             hits.extend(more.into_iter().filter(|h| !seen.contains(&h.path)).take(limit - hits.len()));
@@ -384,6 +334,7 @@ mod tests {
 
     #[test]
     fn one_typo_fallback() {
+        use crate::query::within_one;
         assert!(within_one("adhar", "aadhar"));
         assert!(within_one("certificat", "certificate"));
         assert!(within_one("cerrificate", "certificate"));

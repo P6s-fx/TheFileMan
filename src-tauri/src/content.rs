@@ -143,6 +143,11 @@ impl ContentIndex {
     }
 
     /// Paths under `root` that are indexed (for detecting deletions).
+    /// Every document path with its modified time (including ones without text).
+    pub fn docs(&self) -> HashMap<String, i64> {
+        self.state.lock().clone()
+    }
+
     pub fn paths_under(&self, root: &str) -> Vec<String> {
         let prefix = crate::names::dir_prefix(root);
         self.state.lock().keys().filter(|p| crate::names::key(p).starts_with(&prefix)).cloned().collect()
@@ -276,8 +281,7 @@ impl ContentIndex {
         self.reader.searcher().num_docs()
     }
 
-    /// Body text stored for a path (for the AI read tool), if indexed.
-    #[allow(dead_code)] // used by the AI tools (Phase 4)
+    /// Body text stored for a path, if indexed.
     pub fn stored_text(&self, path: &str) -> Option<String> {
         let searcher = self.reader.searcher();
         let q = tantivy::query::TermQuery::new(Term::from_field_text(self.f_path, path), tantivy::schema::IndexRecordOption::Basic);

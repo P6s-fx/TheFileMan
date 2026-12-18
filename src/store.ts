@@ -8,7 +8,7 @@ export type IconStyle = 'line' | 'filled';
 export type Density = 'compact' | 'comfortable';
 export type ViewMode = 'details' | 'tiles' | 'icons' | 'photos';
 /** A Details column, and what the list can sort by (A11.4). */
-export type ColKey = 'name' | 'modified' | 'type' | 'size' | 'created' | 'dims' | 'duration' | 'taken' | 'author' | 'title' | 'album' | 'camera';
+export type ColKey = 'name' | 'modified' | 'type' | 'size' | 'created' | 'folder' | 'tags' | 'dims' | 'duration' | 'taken' | 'author' | 'title' | 'album' | 'camera';
 export type SortKey = ColKey;
 export type GroupKey = 'none' | 'type' | 'kind' | 'modified' | 'size' | 'name';
 export interface SortRule {
