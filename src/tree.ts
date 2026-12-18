@@ -190,6 +190,9 @@ export const buildTree = async (host: HTMLElement): Promise<void> => {
       return;
     }
     if (n.isDir) {
+      // First click opens the folder and expands it; clicking the folder that is
+      // already open toggles it (collapse / expand) without navigating again.
+      if (samePath(n.path, cwd.get())) return void setExpanded(n, !n.expanded);
       void setExpanded(n, true);
       void navigate(n.path);
     } else {

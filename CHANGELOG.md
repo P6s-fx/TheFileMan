@@ -4,6 +4,79 @@ Notable changes to P6 File Manager. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+Phase 12 (views), in progress.
+
+### Added
+- Thumbnails in Tiles and Large icons, and a new **Photos** view (Ctrl+Shift+3) with big previews. On Windows they come from the system (photos, videos, PDF, Office, camera files); on Linux from the desktop's thumbnail cache or made from the picture. They are cached on this computer, and the ones on screen load first. Settings → Files → Show thumbnails turns them off.
+- **Filter this folder**: / or Ctrl+Shift+F opens a box that keeps only names containing what you type (Esc clears). Settings → Files → Typing in the list can make plain typing filter instead of jumping to a name.
+- Tabs: **Ctrl+Shift+T** reopens the last closed tab with its history. Right-click a tab to pin it, duplicate it, or close the others or those to the right. Pinned tabs show only their icon, stay first, and come back next time.
+- **Dual pane**: Ctrl+\ (or the toolbar button) shows two file lists side by side; "one above the other" is in the palette. Each pane has its own folder, selection and back/forward history, and the second pane opens where it was last time. The active pane is marked, and the address bar, folder tree and status bar follow it. F6 moves between them.
+  - **Alt+F5 / Alt+F6** copy or move the selection to the other pane (also in the right-click menu). Dragging onto the other pane's empty space copies or moves into its folder.
+  - **Compare panes** (Ctrl+Shift+\): marks items that are only on one side, newer, older or a different size, and selects what is missing or newer, so Alt+F5 copies just that across.
+- **Update notices** (docs/07-UPDATES.md). When a new version is out, P6 says so once ("What's new", "Later", "Skip this version") and shows "Update available" in the status bar. It never updates by itself.
+  - **Settings → Software updates** lists every newer version with its notes (New, Improved, Fixed, Security), marks the latest **Recommended**, and lets you pick any version to download. Stable or Beta channel; checking can be turned off.
+  - P6 sends only its version, the system (Windows or Linux) and the channel, at most once a day. Downloads open only from the project's GitHub releases.
+- **Release service** (`server/`): a small Rust service (axum + SQLite, Docker) that keeps every release's notes. Publishing a GitHub release sends that version's CHANGELOG section to it; the app and the website's Releases page read from it. Deployed to the server by GitHub Actions.
+- **Sessions**: save the open tabs under a name and open them again later (palette: "Save tabs as session…", "Open saved session…").
+
+### Changed
+- Start-up code is 16 KB smaller: P6 calls the few window functions it needs directly instead of loading Tauri's whole window library.
+- Tabs can be used from the keyboard: Tab reaches the current tab, ← → Home End move between tabs, Enter opens one, Delete closes it, and the Menu key (or Shift+F10) opens its menu. The current tab is easier to see.
+- With more tabs than fit, an **All tabs** button lists them all, and the + (new tab) button stays visible.
+- The dividers beside the folder tree, the right panel and the terminal can be focused with Tab and moved with the arrow keys (Shift for bigger steps).
+
+### Fixed
+- In a small window the side panels, terminal and status bar no longer squeeze the file list or push the window buttons off-screen: the side panels and terminal give way to the list, and long status text is cut short with "…".
+- In a deep folder the address bar keeps the current folder in view and fades out the start of the path instead of cutting off its end.
+- Dialogs and menus never grow taller than the window: their middle part scrolls, so Close and OK stay reachable.
+- The size of a file under 1 KB reads "1 byte", not "1 B (1 bytes)".
+- P6 no longer starts with an open but empty terminal panel.
+- In a narrow right panel the Index, Search and Chat tabs drop their icons instead of being cut off.
+
+## [0.11.0] - 2026-12-14
+
+### Added
+- New copy and move engine. Every copy or move runs in the status bar with a progress bar, speed, the current file, **Pause/Resume** and **Cancel**. Small files are copied 4 at a time; big files in 1 MB blocks. A move on the same drive is a rename (instant); across drives, each source is removed only after its copy is complete.
+- **Name clash dialog.** When a name is already taken it shows both sides (size, date, which is newer or larger) and asks: Replace, Skip or Keep both (folders: Merge). "Do this for the other clashes" applies one choice to all. A replaced file goes to the Recycle Bin, never lost.
+- Settings → Copy and move: when names clash (Ask, Keep both, Skip); check copies (Off, Quick, Full); one copy at a time.
+- **Crash-safe transfers.** If P6 stops in the middle of a copy or move, the next start offers to resume it (finished files are not copied again) or discard the unfinished part.
+- **Undo and redo for every change, kept across restarts.** Ctrl+Z / Ctrl+Y cover rename, batch rename, move, copy, delete to Recycle Bin, and new folder or file. Undo never overwrites: anything that changed since is skipped with a reason.
+- **History** (palette and folder menu): the last 200 changes, each with Undo or Redo, and a link to the sorting history.
+- **Checksums** in Properties: MD5, SHA-1, SHA-256 or CRC32, with progress, Copy, and "Compare with clipboard".
+- "In use by …": when a file is open in another program, the error names the program (Windows Restart Manager; Linux /proc).
+
+### Changed
+- Opening a slow folder never freezes the window: "Opening …" appears after 400 ms, and clicking somewhere else wins.
+- A network folder (`\\server\share` or a mapped drive) whose server does not answer reports "Can't reach …" within about 2 seconds instead of hanging.
+- The drive list is read without touching any drive, so a disconnected network drive can't slow start-up.
+- Properties loads on demand (smaller start-up bundle).
+
+## [0.10.0] - 2026-12-10
+
+### Added
+- Peek: Ctrl+Space shows a quick preview of the focused file, like PowerToys Peek. ← and → go to the next file; Esc closes. Settings → Files can make Ctrl+Space add or remove the item instead.
+- Sorting a folder now shows what it is doing, with a Cancel button, and the result lists where every file went. "Run in background" (or Esc) moves the progress to the status bar; a notice tells you when the plan is ready to review.
+- Ctrl+Z also undoes the last move (drag and drop, or cut and paste).
+- More commands in the palette: Extract to…, Open in new tab, Index this folder.
+
+### Changed
+- The organiser no longer guesses the library for a folder outside your indexed folders: you choose it.
+- Plans flag odd destinations (junk, temp, code or program folders, or very deep folders) for you to check.
+- Every dialog has a ✕ in its title bar; Tab stays inside the dialog.
+- Settings has a gear icon instead of a sun.
+- Opening more than 10 files at once asks first.
+- Folder tree: clicking the folder that is already open collapses it (click again to expand); the first click still opens and expands it.
+- "New chat" can be undone for a few seconds.
+
+### Fixed
+- Undoing a sort gives a file its original name back if the move had added " (2)".
+- The "Planning…" note of the organiser was invisible.
+- Holding Ctrl+V or Delete repeated the action; a copy, move or delete can no longer be started twice.
+- In "Delete permanently" and other danger dialogs, Enter now cancels instead of confirming.
+- Pause and Cancel in the index progress lost focus and could miss clicks.
+- In a narrow window the Size column header spilled over the right panel and the list scrolled sideways. The list now hides Type, then Modified, when there is not enough room.
+- Indexed drive roots showed as "\:P" instead of "P:\" (also the current file while indexing).
+
 ## [0.9.0] - 2026-12-09
 
 ### Added

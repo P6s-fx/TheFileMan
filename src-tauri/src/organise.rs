@@ -17,6 +17,56 @@ const MAX_FILES: usize = 300;
 const AI_BATCH: usize = 12;
 const EXCERPT: usize = 700;
 
+/// Set by the Cancel button while a plan or a move is running (one organiser run at a time).
+pub static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn cancelled() -> bool {
+    CANCEL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Folder names that are rarely the right home for a sorted file: junk and temp
+/// folders, and the insides of code projects and installed programs.
+const ODD_FOLDERS: &[&str] = &[
+    "junk",
+    "trash",
+    "temp",
+    "tmp",
+    "cache",
+    "recycle",
+    "delete",
+    "to-delete",
+    "junk-to-delete",
+    "node_modules",
+    ".git",
+    "src",
+    "bin",
+    "obj",
+    "build",
+    "dist",
+    "target",
+    "modules",
+    "vendor",
+    "packages",
+    "lib",
+    "include",
+    "res",
+    "appdata",
+    "program files",
+    "windows",
+];
+
+/// Why a destination (relative to the library) looks wrong, or None.
+pub fn odd_destination(rel_folder: &str) -> Option<String> {
+    let parts: Vec<String> = rel_folder.split(['\\', '/']).filter(|p| !p.is_empty()).map(|p| p.to_lowercase()).collect();
+    if let Some(p) = parts.iter().find(|p| ODD_FOLDERS.iter().any(|o| p.as_str() == *o || (o.len() > 4 && p.contains(o)))) {
+        return Some(format!("\"{p}\" looks like a junk, temporary, code or program folder"));
+    }
+    if parts.len() > 5 {
+        return Some(format!("{} folders deep", parts.len()));
+    }
+    None
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct PlanRow {
     pub from: String,
@@ -261,16 +311,24 @@ pub fn resolve_folder(rel_folder: &str, library: &str, inbox: &str, folders: &[S
     parent_ok.then_some((joined, true))
 }
 
-pub async fn plan(ai_client: &ai::Ai, idx: std::sync::Arc<Indexer>, inbox: String, library: String, use_ai: bool, progress: impl Fn(usize, usize)) -> Result<Plan, String> {
+/// Progress callback: (done, total, what is happening).
+pub type Progress = std::sync::Arc<dyn Fn(usize, usize, &str) + Send + Sync>;
+
+pub async fn plan(ai_client: &ai::Ai, idx: std::sync::Arc<Indexer>, inbox: String, library: String, use_ai: bool, progress: Progress) -> Result<Plan, String> {
     let settings = idx.settings();
     check_pair(&inbox, &library, &settings)?;
-    let (idx2, inbox2, library2) = (idx.clone(), inbox.clone(), library.clone());
+    let (idx2, inbox2, library2, progress2) = (idx.clone(), inbox.clone(), library.clone(), progress.clone());
     let (files, folders, mut rows) = tauri::async_runtime::spawn_blocking(move || {
+        progress2(0, 0, "Reading the library folders");
         let files = inbox_files(Path::new(&inbox2));
         let folders = library_folders(Path::new(&library2), &inbox2);
+        let total = files.len();
         let rows: Vec<PlanRow> = files
             .iter()
-            .map(|f| {
+            .enumerate()
+            .take_while(|_| !cancelled())
+            .map(|(i, f)| {
+                progress2(i, total, "Finding where similar files live");
                 let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let from = f.to_string_lossy().to_string();
                 match similar(&idx2, f, &library2, &inbox2) {
@@ -294,7 +352,10 @@ pub async fn plan(ai_client: &ai::Ai, idx: std::sync::Arc<Indexer>, inbox: Strin
     })
     .await
     .map_err(|e| e.to_string())?;
-    progress(0, files.len());
+    if cancelled() {
+        return Err("Cancelled".into());
+    }
+    progress(0, files.len(), "Asking the AI");
 
     let mut note = String::new();
     let mut sent: Option<ai::Sent> = None;
@@ -306,6 +367,9 @@ pub async fn plan(ai_client: &ai::Ai, idx: std::sync::Arc<Indexer>, inbox: Strin
             let tree: Vec<String> = folders.iter().filter(|f| g.visible(f)).take(800).map(|f| rel(f, &library).to_string()).collect();
             let mut done = 0;
             for chunk_start in (0..rows.len()).step_by(AI_BATCH) {
+                if cancelled() {
+                    return Err("Cancelled".into());
+                }
                 let end = (chunk_start + AI_BATCH).min(rows.len());
                 let mut user = format!("Library folders (relative paths):\n{}\n\nFiles to file:\n", tree.join("\n"));
                 let mut asked = vec![];
@@ -369,9 +433,16 @@ pub async fn plan(ai_client: &ai::Ai, idx: std::sync::Arc<Indexer>, inbox: Strin
                     }
                 }
                 done = end;
-                progress(done, rows.len());
+                progress(done, rows.len(), "Asking the AI");
             }
             let _ = done;
+        }
+    }
+    // A destination that looks wrong is never ticked by default: the user decides.
+    for row in rows.iter_mut().filter(|r| !r.to_folder.is_empty()) {
+        if let Some(why) = odd_destination(rel(&row.to_folder, &library)) {
+            row.review = true;
+            row.reason = format!("Check this: {why}. {}", row.reason);
         }
     }
     // Rows needing review keep their suggestion visible but stay in the inbox unless chosen.
@@ -414,7 +485,7 @@ fn check_row(r: &ExecRow, inbox: &str, library: &str, s: &indexer::IndexSettings
     Ok(())
 }
 
-pub fn execute(rows: Vec<ExecRow>, inbox: &str, library: &str, s: &indexer::IndexSettings) -> Result<Batch, String> {
+pub fn execute(rows: Vec<ExecRow>, inbox: &str, library: &str, s: &indexer::IndexSettings, progress: Progress) -> Result<Batch, String> {
     check_pair(inbox, library, s)?;
     if rows.is_empty() {
         return Err("Nothing to move".into());
@@ -433,7 +504,14 @@ pub fn execute(rows: Vec<ExecRow>, inbox: &str, library: &str, s: &indexer::Inde
         items: vec![],
         failed: vec![],
     };
-    for r in rows {
+    let total = rows.len();
+    for (i, r) in rows.into_iter().enumerate() {
+        // Cancel stops between files; what has moved is journaled and can be undone.
+        if cancelled() {
+            b.failed.push((r.from, "Not moved: cancelled".into()));
+            continue;
+        }
+        progress(i, total, "Moving files");
         let res = check_row(&r, inbox, library, s).and_then(|_| {
             let dest = Path::new(&r.to_folder);
             if !dest.is_dir() {
@@ -482,9 +560,18 @@ pub fn undo(id: &str, item: Option<usize>) -> Result<(usize, Vec<String>), Strin
         let r = match back {
             None => Err("Bad journal entry".to_string()),
             Some(_) if !Path::new(&it.to).exists() => Err(format!("{} is no longer at {}", Path::new(&it.from).file_name().unwrap_or_default().to_string_lossy(), it.to)),
-            Some(dir) => {
-                std::fs::create_dir_all(&dir).map_err(|e| fsops::friendly(e, &dir)).and_then(|_| fsops::transfer(std::slice::from_ref(&it.to), &dir.to_string_lossy(), true, false))
-            }
+            Some(dir) => std::fs::create_dir_all(&dir).map_err(|e| fsops::friendly(e, &dir)).and_then(|_| {
+                let back = fsops::transfer(std::slice::from_ref(&it.to), &dir.to_string_lossy(), true, false)?;
+                // The move may have renamed it ("name (2).ext") to avoid a clash; give it its
+                // original name back when that name is free again.
+                if let Some(t) = back.first() {
+                    let orig = Path::new(&it.from);
+                    if names::key(&t.to) != names::key(&it.from) && !orig.exists() {
+                        std::fs::rename(&t.to, orig).map_err(|e| fsops::friendly(e, orig))?;
+                    }
+                }
+                Ok(back)
+            }),
         };
         match r {
             Ok(_) => {
@@ -569,12 +656,13 @@ mod tests {
             &ib,
             &lb,
             &s,
+            quiet(),
         )
         .unwrap();
         assert!(bad.items.is_empty() && bad.failed.len() == 3);
         assert!(files[0].exists());
 
-        let b = execute(vec![ExecRow { from: files[0].to_string_lossy().into(), to_folder: lib_folder.join("GST").to_string_lossy().into() }], &ib, &lb, &s).unwrap();
+        let b = execute(vec![ExecRow { from: files[0].to_string_lossy().into(), to_folder: lib_folder.join("GST").to_string_lossy().into() }], &ib, &lb, &s, quiet()).unwrap();
         assert_eq!(b.items.len(), 1, "{:?}", b.failed);
         assert!(lib_folder.join("GST").join("GST certificate.pdf").exists());
         assert!(!files[0].exists());
@@ -583,8 +671,33 @@ mod tests {
         assert_eq!((n, errs.len()), (1, 0));
         assert!(files[0].exists());
         assert!(journal(100).iter().any(|x| x.id == b.id && x.items[0].undone));
-        let _ = std::fs::remove_file(journal_dir().join(format!("{}.json", b.id)));
-        let _ = std::fs::remove_file(journal_dir().join(format!("{}.json", bad.id)));
+
+        // A clash in the destination renames the file ("x (2).pdf"); undo gives the original name back.
+        std::fs::write(lib_folder.join("GST").join("GST certificate.pdf"), b"other").unwrap();
+        let c = execute(vec![ExecRow { from: files[0].to_string_lossy().into(), to_folder: lib_folder.join("GST").to_string_lossy().into() }], &ib, &lb, &s, quiet()).unwrap();
+        assert_eq!(c.items.len(), 1, "{:?}", c.failed);
+        assert!(c.items[0].to.ends_with("GST certificate (2).pdf"), "{}", c.items[0].to);
+        let (n, errs) = undo(&c.id, None).unwrap();
+        assert_eq!((n, errs.len()), (1, 0));
+        assert!(files[0].exists(), "original name restored");
+        assert!(!inbox.join("GST certificate (2).pdf").exists());
+
+        for id in [&b.id, &bad.id, &c.id] {
+            let _ = std::fs::remove_file(journal_dir().join(format!("{id}.json")));
+        }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn quiet() -> Progress {
+        std::sync::Arc::new(|_, _, _: &str| {})
+    }
+
+    #[test]
+    fn odd_destinations_are_flagged() {
+        assert!(odd_destination("Clients/Acme/Invoices").is_none());
+        assert!(odd_destination("Projects/site/node_modules/x").is_some());
+        assert!(odd_destination("Temp").is_some());
+        assert!(odd_destination("a/b/c/d/e/f").is_some());
+        assert!(odd_destination("Photos\\2024").is_none());
     }
 }

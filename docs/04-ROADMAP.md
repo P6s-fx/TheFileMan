@@ -295,6 +295,169 @@ Rust tests: 33 pass.
 - Palette: 46 commands; "nf" finds New folder first. Recent files: opening a file adds it, Ctrl+Enter shows it in its folder, a missing file is dropped from the list.
 - Rust tests 48 pass (2 ignored); clippy clean.
 
+## Phase 10: Polish and Peek (target v0.10.0) ✅ built 2026-12-10
+Requested after the user's first real use of the organiser (it chose Downloads for a folder on P:, showed no progress, and Undo kept a " (2)" name), plus a UX audit of the whole UI.
+
+**Deliverables**
+- **Organiser you can see and stop**: a progress dialog (what is happening, n of N, Cancel) while planning and while moving; a second start shows "already running". **Run in background** (or Esc) moves it to the status bar with its own ✕; clicking it brings the dialog back, and when the work ends a notice offers "Review" / "Show result" instead of opening the dialog uninvited. Cancel stops between files; what moved is journaled and undoable.
+- **Organiser result lists every file → destination** (relative to the library), with Undo all.
+- **No silent library**: if the folder is not inside an indexed folder, the user must choose the library; nothing is preselected.
+- **Suspicious destinations are flagged**: junk/temp/code/program folders and folders more than 5 deep are marked "Check this" and left unticked.
+- **Undo restores the original name** when the move had to rename the file to avoid a clash.
+- **Peek** (Ctrl+Space, as in PowerToys Peek): quick preview of the focused file over the list; ← / → next file, Esc / Space / Ctrl+Space closes. Settings → Files: Ctrl+Space = Peek (default) or Add / remove item. PowerToys Peek itself reads only Explorer's selection, so it cannot preview files selected in P6; the built-in Peek replaces it.
+- **Dialogs**: a ✕ in every dialog title (Settings included); Tab stays inside the dialog; focus returns where it was; danger confirms focus Cancel; primary buttons show a visible focus ring.
+- **Safer file actions**: holding Ctrl+V / Ctrl+X / Delete / Ctrl+Z does not repeat; a copy, move or delete in progress shows a sticky note and blocks a second one; Ctrl+Z also undoes the last move (drag, cut/paste).
+- **Smaller fixes from the audit**: gear icon for Settings (was a sun); index progress card updated in place (Pause/Cancel keep focus); Enter on more than 10 files asks first; readable hint text; distinct icons for list view, Copy path and Hide terminal; chat Send disabled with no provider, "New chat" undoable; consistent menu/palette labels and more palette commands; first-letter jump works on ticked menu items; toasts dismiss on click and errors stay while hovered.
+
+**Exit criteria**
+- Main JS bundle stays under 100 KB; no new npm dependency.
+- Rust tests cover cancel-free execute, undo name restore and odd-destination flags; clippy clean.
+- In the isolated dev app (sandbox folders only): plan and move show progress and Cancel; the result lists destinations; a folder outside the index requires a library choice; Ctrl+Space previews and ←/→ moves; Settings closes with ✕; Shift+Del then Enter does not delete.
+
+**Measured results** (isolated dev build, sandbox folders only)
+- Main bundle 97.84 KB (under 100 KB): the progress dialog loads with the organiser. No new npm dependency.
+- Rust tests 49 pass (2 ignored), including undo name restore and odd-destination flags; clippy clean.
+- Checked in the app: Ctrl+Space previews and → moves to the next file; Settings closes with ✕ and focus returns to the list; "Delete permanently" opens with Cancel focused; a folder outside the index shows "— Choose where these files should go —" and refuses an empty choice; sort → result "notes.txt → Beta\notes.txt" → Undo all moved it back; the progress dialog shows phase, n of N and Cancel.
+
+## The road to v1.0 (Phases 11–17)
+Plan from the competitive research in `docs/06-RESEARCH-AND-PLAN.md` (RustyFiles and the wider market). One phase per minor version. Rules for every phase:
+- Heavy work in Rust; all file changes through `fsops`.
+- Main JS bundle under 100 KB: new screens load lazily.
+- Every feature on the F1 sheet and in the palette; behaviour choices in Settings.
+- Windows and Linux in the same phase.
+- Tested in the isolated dev app on sandbox folders only.
+
+## Phase 11: Never freezes, safe file operations (target v0.11.0)
+Why: copying and moving are one blocking call today. There is no progress, no pause, no choice on a name clash, and undo covers only the last rename or move and is lost on restart. Slow or dead drives can stall the tree.
+
+**Deliverables**
+1. **Transfer engine** (`xfer.rs`) for copy and move. It runs as a status-bar job with:
+   - bytes and files done, the current file, and speed;
+   - **Pause/Resume** and **Cancel**.
+
+   How it works:
+   - Small files are copied in parallel (4 threads); large files are copied one at a time in 1 MB chunks, so progress and pause are exact.
+   - A move on the same volume is a rename. A move across volumes deletes each source only after its copy has completed.
+   - **Replace** writes to a temporary `.p6part` file and swaps it in at the end, so a failed copy never destroys the old file.
+   - **Verify** setting: Off (default), Quick (size + date), or Full (byte compare).
+   - **One after another** setting: queue copies instead of running them side by side.
+2. **Conflict dialog.**
+   - Before a copy or move starts, clashing names are listed with size and date on each side. Choices per item or for all: **Replace**, **Skip**, **Keep both**. For a folder: Merge, Skip or Keep both.
+   - The default applies only after the dialog, never silently.
+   - A setting "When names clash" can choose Ask (default), Keep both or Skip.
+3. **Crash-safe transfers.** Each running transfer keeps a small journal on disk. After a crash or power cut, P6 offers to **Resume** the interrupted copy or move (finished files are skipped and half-written `.p6part` files removed) or to discard it.
+4. **Undo for every change, kept across restarts** (`undo.rs`).
+   - One journal covers rename, batch rename, move, copy, recycle (delete to Recycle Bin / Trash), new folder or file, and organiser runs.
+   - **Ctrl+Z** undoes the newest change and **Ctrl+Y** redoes it.
+   - Before acting, undo checks that the files are still where the journal says. Anything that changed since is skipped with a reason; nothing is overwritten.
+     - Undo of a copy sends the copies to the Recycle Bin.
+     - Undo of a recycle restores the items from the Recycle Bin / Trash.
+     - Undo of a new item recycles it, only if it is still empty.
+   - **History** (palette and menu) lists the last 200 changes, newest first, each with Undo. Organiser batches appear in it.
+5. **Folder loading never blocks.**
+   - Results of an older load are dropped when you move on.
+   - "Loading…" shows only after 400 ms.
+   - On Windows, a network path (`\\server\share` or a mapped drive) is probed first (TCP 445/139, 2 s), so a sleeping server answers "Not reachable" in seconds instead of 20+.
+   - Drive detection no longer touches the disk (a disconnected mapped drive can't stall start-up).
+6. **"In use by…".** When a file can't be changed because another program has it open, the error names the program (Windows Restart Manager; Linux `/proc` scan of the user's own processes).
+7. **Checksums** in Properties for files: MD5, SHA-1, SHA-256, CRC32, computed in Rust with Cancel; "Compare with clipboard" marks a match.
+
+**Exit criteria**
+- Copy of 10,000 small files and of one 4 GB file each show live progress, pause within 1 s, cancel cleanly, and leave no `.p6part` files.
+- Same-volume move of 10,000 files is a rename (well under 1 s).
+- A clash shows the dialog; each choice does what it says; Replace never loses the old file if the copy fails.
+- Killing P6 mid-copy, restarting and choosing Resume completes the copy with identical files.
+- Ctrl+Z/Ctrl+Y work for every change kind listed, also after closing and reopening P6. History shows them.
+- A dead UNC path reports within 3 s (Windows); the UI stays responsive throughout.
+- Rust tests cover the engine (copy, move, replace, skip, keep both, verify, cancel, resume), the undo journal for each kind, and the network-path detection. Clippy clean. Bundle under 100 KB.
+
+**Status (v0.11.0, 2026-12-14):** built. Notes:
+- New modules: `xfer.rs` (engine and journal), `undo.rs` (History, `undo.json`, last 200), `hash.rs`, `lockers.rs`, `netprobe.rs`. `jobs.rs` gained pause and a data result.
+- UI: lazy `transfer.ts` (clash dialog, problems, History, resume notice) and `props.ts` (Properties and checksums). Main bundle 99.5 KB.
+- Organiser batches keep their own journal. History links to it ("Sorting history…") instead of merging the lists.
+- Checked live on the sandbox: Replace / Keep both / "for all"; Pause and Resume; undo and redo of a replacing copy (the old file comes back); a 400 MB same-drive move took 6 ms (a rename); SHA-256 matches `sha256sum`.
+- A replaced file goes to the Recycle Bin from its own place just before the new one moves in, so undo and Explorer's Restore both find it.
+- Still to measure on real hardware: 10,000 small files, a 4 GB file, and a dead UNC server.
+
+## Phase 12: Views people expect (target v0.12.0)
+**Deliverables**
+- **Thumbnails** in Tiles and Large icons and a new **Photos** layout.
+  - Sources: Windows thumbnail API (with embedded camera previews) and freedesktop thumbnails on Linux.
+  - A disk cache keyed by path, size, date and requested size.
+  - Newest-first workers.
+- **Dual pane** (side by side or stacked), F6 to switch pane, F5/F6 to copy/move to the other pane. **Compare panes** marks missing, newer and different files. The **Shelf** collects items from many folders, then Copy here / Move here.
+- **Columns** chosen from metadata (dimensions, duration, author, date taken…), Shift+click multi-sort, **grouping**, per-folder view memory.
+- **Type-to-filter** (matches anywhere in the name) next to the existing type-ahead.
+- **Folder sizes in the list** (on demand, cached).
+- **Sessions:** save/restore a set of tabs and panes; pinned tabs; reopen closed tab (Ctrl+Shift+T).
+
+**Exit criteria:** a 10,000-photo folder scrolls at 60 fps while thumbnails load; dual pane fully keyboard-usable; view settings survive a restart.
+
+**Status (in progress, 2026-12-14):**
+- Done: thumbnails (`thumbs.rs`, `p6thumb` protocol, disk cache trimmed to 400 MB, 4 workers newest-first) and the Photos view; type-to-filter; reopen closed tab, pinned tabs, sessions (lazy `sessions.ts`).
+- Bundle: `win.ts` replaces `@tauri-apps/api/window` and `webview`, so the main bundle went from 99.5 KB to 83 KB before these features, and is 87.7 KB with them.
+- Done (2026-12-18): dual pane. `list.ts` is now one instance per pane; `store.ts` keeps per-pane state behind `cwd` / `entries` / `selection` / `history`, which follow the active pane; tabs belong to pane 0; one folder watcher per pane (`window#pane`). Compare panes (lazy `compare.ts`). Keys: Ctrl+\ toggle, F6 between panes, Alt+F5 / Alt+F6 copy / move across (F5 stays Refresh), Ctrl+Shift+\ compare.
+- Also done (2026-12-18, outside the phase plan, at the owner's request): update notices and the release service (docs/07-UPDATES.md): `server/` (p6-updates), `updates.rs` + lazy `updates.ts`, Settings → Software updates, workflows `server.yml` and `release-notes.yml`, the website's /releases page.
+- Next: the Shelf; metadata columns, multi-sort, grouping and per-folder view memory; folder sizes in the list.
+
+## Phase 13: Search nobody else has (target v0.13.0)
+**Deliverables**
+- Windows **USN journal catch-up** at start (no admin): only folders changed while P6 was closed are re-read. Lighter name index (interned names).
+- **Smart folders:** save any search (name, content, filters, tags) as a folder in the tree, updated live.
+- **Durable tags:** colour and name tags.
+  - Stored in P6's database and re-linked after outside moves (file ID + size + partial hash).
+  - Optionally mirrored to NTFS streams / Linux xattrs; JSON export.
+  - Search with `tag:`, AND/OR/NOT.
+- **Semantic search** with local embeddings (A6.7) and natural-language filters ("PDFs from last month over 5 MB").
+- **OCR** for scanned PDFs and images (A5.10), local only.
+
+**Exit criteria:** restart after a day's changes catches up in under 1 s on a 300k-file drive; "documents about X" works with no cloud call; tags survive a rename and a move done in Explorer.
+
+## Phase 14: Archives as folders, richer previews (target v0.14.0)
+**Deliverables**
+- **Browse archives like folders** (ZIP, 7z, RAR, tar family, ISO, comic, split `.001`). Open or drag out single items. Add/delete inside ZIP. Create 7z and tar.zst. "Extract smartly" avoids a double folder.
+- **Viewer:**
+  - syntax highlighting and rendered Markdown;
+  - fonts, hex view, `.eml` mail;
+  - certificates and EXE/DLL version info;
+  - **compare two files** (text diff; images side by side).
+- Optional Windows preview handlers (out of process, with a timeout) for layout-exact Office.
+
+**Exit criteria:** a 1 GB archive opens as a folder in under 1 s; no preview can freeze P6.
+
+## Phase 15: Power and developer tools (target v0.15.0)
+**Deliverables**
+- **Git:** status column, branch in the status bar, pull/push/commit from the palette.
+- **Disk usage treemap** for a folder or drive, plus a **duplicate finder** (size → partial hash → full hash) whose clean-up goes through the undo journal.
+- **Folder compare and sync** with a preview plan and undo.
+- **Rebindable shortcuts**; **settings search**; custom actions/toolbar buttons that run a program on the selection.
+- **Rules organiser:** name/type/size/age → move/rename/recycle, with preview and undo.
+- Address bar: `@alias`, environment variables, run a command in the open folder.
+
+**Exit criteria:** every tool keyboard-usable; duplicate clean-up and sync fully undoable.
+
+## Phase 16: Remote and devices (target v0.16.0)
+**Deliverables**
+- **SFTP** (agent/key, known_hosts check, password never stored), **FTP** and **WebDAV** as tabs.
+- **Network section:** SMB shares, map/disconnect (Windows), GVFS/CIFS mounts (Linux).
+- **Phones and cameras** (MTP) and **WSL** distros (Windows).
+- Optional encrypted **LAN transfer** between P6 installs (pairing code), off by default.
+
+**Exit criteria:** a slow or dropped remote never blocks the UI; credentials only in the OS keychain.
+
+## Phase 17: Trust and reach (target v1.0.0)
+**Deliverables**
+- **Code signing** (SignPath Foundation or Certum; binaries, then installers).
+- **Auto-update** with an off switch.
+- Packages: **winget**, **Scoop**, **Flatpak**, **AUR**; **portable mode**.
+- **Default file manager** option (Windows per user, reversible; Linux `xdg-mime inode/directory`) and "Open in P6" in Explorer's menu.
+- **Translations** (English keys).
+- Accessibility audit (Narrator, NVDA, Orca).
+- Built-in **speed test** and published benchmarks.
+- VirusTotal scan per release; one official download domain.
+
+**Exit criteria:** fresh Windows PC installs P6 with no "unknown publisher" warning; P6 updates itself; installable from winget and Flathub.
+
 ---
 
 ## Indicative effort (solo developer with AI assistance)

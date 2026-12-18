@@ -2,11 +2,11 @@
 // in the status bar, and report the result. Work happens in Rust (jobs.rs).
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
-import { api } from './api';
+import { api, errText, type XferData } from './api';
 import { refresh, withGuard } from './actions';
 import { modal, toast } from './dialogs';
-import { baseName, h, on, parentOf, samePath } from './dom';
-import { cwd, selection } from './store';
+import { baseName, formatSize, h, on, parentOf, samePath } from './dom';
+import { cwd, panes, selection, settings, type PaneId } from './store';
 
 interface Job {
   label: string;
@@ -15,9 +15,13 @@ interface Job {
   el: HTMLElement;
   bar: HTMLElement;
   text: HTMLElement;
+  /** Transfers: bytes per second from the last samples. */
+  speed?: { at: number; done: number; bps: number };
+  /** Folders to refresh after a transfer (source folder of a move). */
+  from?: string[];
 }
 
-interface Done { id: number; ok: boolean; cancelled: boolean; message: string; output: string | null }
+interface Done { id: number; ok: boolean; cancelled: boolean; message: string; output: string | null; data?: XferData | null }
 
 const jobs = new Map<number, Job>();
 /** A job can finish before its start call returns (a wrong password fails in ~1 ms): hold its result until it is tracked. */
@@ -27,19 +31,34 @@ let host: HTMLElement;
 const ARCHIVE_RE = /\.(zip|7z|rar|tar|tgz|tbz2?|txz|gz|bz2|xz|jar|apk|nupkg)$/i;
 export const isArchive = (name: string): boolean => ARCHIVE_RE.test(name);
 
-const track = (id: number, label: string, redo?: Job['redo']): void => {
+const track = (id: number, label: string, redo?: Job['redo'], from?: string[]): void => {
   const bar = h('span', { class: 'job-fill' });
   const text = h('span', { class: 'job-text', text: label });
-  const cancel = h('button', { class: 'job-x', title: 'Cancel', 'aria-label': 'Cancel', text: '✕' });
+  const cancel = h('button', { class: 'job-x', title: 'Cancel', 'aria-label': `Cancel: ${label}`, text: '✕' });
   on(cancel, 'click', () => void api.jobCancel(id));
-  const el = h('span', { class: 'job' }, h('span', { class: 'job-bar' }, bar), text, cancel);
+  const parts: HTMLElement[] = [h('span', { class: 'job-bar' }, bar), text];
+  if (from) {
+    // Transfers can pause.
+    let paused = false;
+    const p = h('button', { class: 'job-x', title: 'Pause', 'aria-label': `Pause: ${label}`, text: '❚❚' });
+    on(p, 'click', () => {
+      paused = !paused;
+      p.textContent = paused ? '▶' : '❚❚';
+      p.title = paused ? 'Resume' : 'Pause';
+      p.setAttribute('aria-label', `${p.title}: ${label}`);
+      el.classList.toggle('paused', paused);
+      void api.jobPause(id, paused);
+    });
+    parts.push(p);
+  }
+  const el = h('span', { class: 'job' }, ...parts, cancel);
   host.append(el);
-  jobs.set(id, { label, el, bar, text, redo });
+  jobs.set(id, { label, el, bar, text, redo, from, speed: from ? { at: performance.now(), done: 0, bps: 0 } : undefined });
   const d = early.get(id);
   if (d) (early.delete(id), void finish(d));
 };
 
-const finish = async ({ id, ok, cancelled, message, output }: Done): Promise<void> => {
+const finish = async ({ id, ok, cancelled, message, output, data }: Done): Promise<void> => {
   const job = jobs.get(id);
   job?.el.remove();
   jobs.delete(id);
@@ -50,6 +69,18 @@ const finish = async ({ id, ok, cancelled, message, output }: Done): Promise<voi
   }
   if (cancelled) toast('Cancelled', 'info');
   else toast(message, ok ? 'ok' : 'error');
+  if (job?.from) {
+    // A transfer: refresh where it touched, select what it made, list what failed.
+    // Each pane that shows a folder it touched (dual pane: often both).
+    for (const i of [0, 1] as PaneId[]) {
+      const here = panes[i].cwd.get();
+      if (!here) continue;
+      if (job.from.some((d) => samePath(d, here)) || (data && samePath(data.dest, here))) await refresh(i);
+      if (data && samePath(data.dest, here) && data.select.length) panes[i].selection.set(new Set(data.select));
+    }
+    if (data && (data.failed.length || data.lostOld)) void import('./transfer').then((m) => m.showProblems(data.failed, data.lostOld));
+    return;
+  }
   if (output && samePath(parentOf(output) ?? '', cwd.get())) {
     await refresh();
     selection.set(new Set([output]));
@@ -85,6 +116,33 @@ export const compressPaths = async (paths: string[]): Promise<void> => {
   if (id !== undefined) track(id, `Compressing ${paths.length === 1 ? baseName(paths[0]) : `${paths.length} items`}`);
 };
 
+/** Copy or move with the transfer engine: ask about clashes, then run it as a job. */
+export const startTransfer = async (paths: string[], dest: string, isMove: boolean): Promise<boolean> => {
+  const s = settings.get();
+  let choices: Record<string, 'replace' | 'skip' | 'both'> = {};
+  const clashes = await api.xferClashes(paths, dest, isMove).catch((e) => (toast(errText(e), 'error'), null));
+  if (!clashes) return false;
+  if (clashes.length) {
+    if (s.clashDefault === 'ask') {
+      const got = await import('./transfer').then((m) => m.askClashes(clashes, isMove));
+      if (!got) return false;
+      choices = got;
+    } else for (const c of clashes) choices[c.src] = s.clashDefault;
+  }
+  const id = await withGuard((force) => api.xferStart(paths, dest, isMove, choices, s.verify, s.queueCopies, force));
+  if (id === undefined) return false;
+  const what = paths.length === 1 ? baseName(paths[0]) : `${paths.length} items`;
+  const from = [...new Set(paths.map((p) => parentOf(p) ?? ''))];
+  track(id, `${isMove ? 'Moving' : 'Copying'} ${what}`, undefined, isMove ? from : []);
+  return true;
+};
+
+/** Resume a transfer a crash interrupted. */
+export const resumeTransfer = async (xid: string): Promise<void> => {
+  const id = await withGuard((force) => api.xferResume(xid, force));
+  if (id !== undefined) track(id, 'Finishing an interrupted transfer', undefined, []);
+};
+
 export const buildJobs = (): HTMLElement => {
   host = h('span', { class: 'jobs' });
   void listen<{ id: number; done: number; total: number; current: string }>('job-progress', (ev) => {
@@ -93,8 +151,19 @@ export const buildJobs = (): HTMLElement => {
     const { done, total, current } = ev.payload;
     const pct = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
     j.bar.style.width = `${pct}%`;
-    j.text.textContent = `${j.label} · ${pct}%`;
-    j.el.title = current;
+    let rate = '';
+    if (j.speed) {
+      const now = performance.now();
+      const dt = (now - j.speed.at) / 1000;
+      if (dt >= 0.5) {
+        const bps = Math.max(0, done - j.speed.done) / dt;
+        j.speed.bps = j.speed.bps ? j.speed.bps * 0.6 + bps * 0.4 : bps;
+        j.speed = { at: now, done, bps: j.speed.bps };
+      }
+      if (j.speed.bps > 0 && !j.el.classList.contains('paused')) rate = ` · ${formatSize(j.speed.bps)}/s`;
+    }
+    j.text.textContent = total ? `${j.label} · ${pct}%${rate}` : `${j.label} · ${current}`;
+    j.el.title = j.speed ? `${current}${total ? `\n${formatSize(done)} of ${formatSize(total)}` : ''}` : current;
   });
   void listen<Done>('job-done', (ev) => {
     if (jobs.has(ev.payload.id)) void finish(ev.payload);

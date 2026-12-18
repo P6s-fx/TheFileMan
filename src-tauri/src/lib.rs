@@ -10,15 +10,22 @@ mod dragout;
 mod editors;
 mod extract;
 mod fsops;
+mod hash;
 mod indexer;
 mod jobs;
+mod lockers;
 mod mcp;
 mod names;
+mod netprobe;
 mod organise;
 mod pty;
+mod thumbs;
+mod undo;
+mod updates;
 mod viewer;
 mod watch;
 mod windows;
+mod xfer;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -60,13 +67,21 @@ fn places() -> Vec<fsops::Place> {
 #[tauri::command]
 async fn list_dir(path: String, show_hidden: bool) -> Res<Vec<fsops::Entry>> {
     abs(&path)?;
-    blocking(move || fsops::list_dir(&path, show_hidden)).await
+    blocking(move || {
+        netprobe::check(&path)?;
+        fsops::list_dir(&path, show_hidden)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn list_subdirs(path: String, show_hidden: bool) -> Res<Vec<fsops::Entry>> {
     abs(&path)?;
-    blocking(move || fsops::list_subdirs(&path, show_hidden)).await
+    blocking(move || {
+        netprobe::check(&path)?;
+        fsops::list_subdirs(&path, show_hidden)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -83,19 +98,36 @@ fn is_protected(path: String) -> bool {
 #[tauri::command]
 async fn create_folder(parent: String, name: String) -> Res<fsops::Entry> {
     abs(&parent)?;
-    blocking(move || fsops::create_folder(&parent, &name)).await
+    blocking(move || {
+        let e = fsops::create_folder(&parent, &name)?;
+        undo::record(undo::Kind::Create, format!("New folder \"{}\"", e.name), vec![("dir".into(), e.path.clone())], vec![]);
+        Ok(e)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn create_file(parent: String, name: String) -> Res<fsops::Entry> {
     abs(&parent)?;
-    blocking(move || fsops::create_file(&parent, &name)).await
+    blocking(move || {
+        let e = fsops::create_file(&parent, &name)?;
+        undo::record(undo::Kind::Create, format!("New file \"{}\"", e.name), vec![("file".into(), e.path.clone())], vec![]);
+        Ok(e)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn rename(path: String, new_name: String) -> Res<fsops::Entry> {
     abs(&path)?;
-    blocking(move || fsops::rename(&path, &new_name)).await
+    blocking(move || {
+        let e = fsops::rename(&path, &new_name)?;
+        if e.path != path {
+            undo::record(undo::Kind::Rename, format!("Renamed to \"{}\"", e.name), vec![(path, e.path.clone())], vec![]);
+        }
+        Ok(e)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -103,7 +135,13 @@ async fn rename_batch(items: Vec<(String, String)>, force: bool) -> Res<Vec<fsop
     for (p, _) in &items {
         abs(p)?;
     }
-    blocking(move || fsops::rename_batch(&items, force)).await
+    blocking(move || {
+        let done = fsops::rename_batch(&items, force)?;
+        let pairs: Vec<(String, String)> = done.iter().map(|t| (t.from.clone(), t.to.clone())).collect();
+        undo::record(undo::Kind::Rename, format!("Renamed {}", undo::count(pairs.len(), "item")), pairs, vec![]);
+        Ok(done)
+    })
+    .await
 }
 
 /// Running folder-size counts, by an id the UI picks, so closing Properties can stop one.
@@ -143,6 +181,24 @@ async fn dir_size(jobs: State<'_, SizeJobs>, id: u32, path: String, on_progress:
     res
 }
 
+/// A file checksum for Properties. Cancel with `dir_size_cancel(id)`.
+#[tauri::command]
+async fn file_hash(jobs: State<'_, SizeJobs>, id: u32, path: String, algo: String, on_progress: tauri::ipc::Channel<(u64, u64)>) -> Res<String> {
+    abs(&path)?;
+    if !hash::ALGOS.contains(&algo.as_str()) {
+        return Err(format!("Unknown checksum: {algo}"));
+    }
+    if !Path::new(&path).is_file() {
+        return Err(format!("Not a file: {}", path));
+    }
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    jobs.0.lock().insert(id, cancel.clone());
+    let c2 = cancel.clone();
+    let res = blocking(move || hash::file(Path::new(&path), &algo, &c2, &|d, t| drop(on_progress.send((d, t))))).await;
+    jobs.0.lock().remove(&id);
+    res
+}
+
 #[tauri::command]
 fn dir_size_cancel(jobs: State<'_, SizeJobs>, id: u32) {
     if let Some(c) = jobs.0.lock().get(&id) {
@@ -153,7 +209,15 @@ fn dir_size_cancel(jobs: State<'_, SizeJobs>, id: u32) {
 #[tauri::command]
 async fn delete(paths: Vec<String>, permanent: bool, force: bool) -> Res<()> {
     abs_all(&paths)?;
-    blocking(move || fsops::delete(&paths, permanent, force)).await
+    blocking(move || {
+        fsops::delete(&paths, permanent, force)?;
+        if !permanent {
+            let label = if paths.len() == 1 { format!("Deleted \"{}\"", undo::folder_label(&paths[0])) } else { format!("Deleted {}", undo::count(paths.len(), "item")) };
+            undo::record(undo::Kind::Recycle, label, paths.iter().map(|p| (p.clone(), String::new())).collect(), vec![]);
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -161,6 +225,124 @@ async fn transfer(paths: Vec<String>, dest: String, is_move: bool, force: bool) 
     abs_all(&paths)?;
     abs(&dest)?;
     blocking(move || fsops::transfer(&paths, &dest, is_move, force)).await
+}
+
+// ── Transfers and undo ──────────────────────────────────────────────────────
+
+/// Names that already exist at the destination, for the conflict dialog.
+#[tauri::command]
+async fn xfer_clashes(paths: Vec<String>, dest: String, is_move: bool) -> Res<Vec<xfer::Clash>> {
+    abs_all(&paths)?;
+    abs(&dest)?;
+    blocking(move || Ok(xfer::clashes(&paths, &dest, is_move))).await
+}
+
+fn xfer_guard(plan: &xfer::Plan, force: bool) -> Res<()> {
+    fsops::guard_writable(Path::new(&plan.dest), force)?;
+    if plan.is_move {
+        for s in plan.sources() {
+            fsops::guard_writable(Path::new(&s), force)?;
+        }
+    }
+    Ok(())
+}
+
+/// Run a transfer plan as a status-bar job and record it for undo.
+fn xfer_spawn(app: AppHandle, jobs: &Arc<jobs::Jobs>, plan: xfer::Plan, resume: bool, queued: bool) -> u32 {
+    jobs.spawn_ctl(app, move |c| {
+        let is_move = plan.is_move;
+        let dest = plan.dest.clone();
+        let skipped_before = plan.skipped.clone();
+        let ctl = xfer::Ctl { cancel: c.cancel, paused: c.paused, progress: c.progress };
+        let out = xfer::run(plan, &ctl, resume, queued)?;
+        let n = out.targets.len();
+        let verb = if is_move { "Moved" } else { "Copied" };
+        let label = format!("{verb} {} to \"{}\"", undo::count(n.max(1), "item"), undo::folder_label(&dest));
+        if !out.pairs.is_empty() {
+            undo::record(if is_move { undo::Kind::Move } else { undo::Kind::Copy }, label.clone(), out.pairs.clone(), out.replaced.clone());
+        }
+        let mut skipped = skipped_before;
+        skipped.extend(out.skipped.iter().cloned());
+        if out.cancelled {
+            return Err("Cancelled".into());
+        }
+        let mut msg = if n == 0 && out.failed.is_empty() { "Nothing to do: everything was skipped".to_string() } else { label };
+        if !skipped.is_empty() {
+            msg.push_str(&format!(" ({} skipped)", skipped.len()));
+        }
+        if !out.failed.is_empty() {
+            msg.push_str(&format!(" ({} failed)", out.failed.len()));
+        }
+        let data = serde_json::json!({
+            "select": out.targets,
+            "dest": dest,
+            "skipped": skipped,
+            "failed": out.failed,
+            "lostOld": out.lost_old,
+        });
+        Ok((msg, None, Some(data)))
+    })
+}
+
+/// Copy or move with per-name choices. Returns a job id.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn xfer_start(
+    app: AppHandle,
+    jobs: State<'_, Arc<jobs::Jobs>>,
+    paths: Vec<String>,
+    dest: String,
+    is_move: bool,
+    choices: std::collections::HashMap<String, xfer::Choice>,
+    verify: xfer::Verify,
+    queue: bool,
+    force: bool,
+) -> Res<u32> {
+    abs_all(&paths)?;
+    abs(&dest)?;
+    for k in choices.keys() {
+        abs(k)?;
+    }
+    let plan = xfer::plan(&paths, &dest, is_move, &choices, verify)?;
+    xfer_guard(&plan, force)?;
+    Ok(xfer_spawn(app, jobs.inner(), plan, false, queue))
+}
+
+#[tauri::command]
+fn xfer_interrupted() -> Vec<xfer::Pending> {
+    xfer::interrupted()
+}
+
+#[tauri::command]
+fn xfer_resume(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, id: String, force: bool) -> Res<u32> {
+    let plan = xfer::load(&id)?;
+    xfer_guard(&plan, force)?;
+    Ok(xfer_spawn(app, jobs.inner(), plan, true, false))
+}
+
+#[tauri::command]
+async fn xfer_discard(id: String) -> Res<()> {
+    blocking(move || xfer::discard(&id)).await
+}
+
+#[tauri::command]
+fn job_pause(jobs: State<'_, Arc<jobs::Jobs>>, id: u32, paused: bool) {
+    jobs.pause(id, paused)
+}
+
+#[tauri::command]
+async fn undo_last(id: Option<String>) -> Res<undo::Report> {
+    blocking(move || undo::undo(id.as_deref())).await
+}
+
+#[tauri::command]
+async fn redo_last(id: Option<String>) -> Res<undo::Report> {
+    blocking(move || undo::redo(id.as_deref())).await
+}
+
+#[tauri::command]
+async fn history(limit: Option<usize>) -> Res<Vec<undo::Row>> {
+    blocking(move || Ok(undo::history(limit.unwrap_or(200).min(200)))).await
 }
 
 #[tauri::command]
@@ -189,9 +371,32 @@ fn reveal_path(path: String) -> Res<()> {
 }
 
 #[tauri::command]
-fn watch_dir(app: AppHandle, window: tauri::Window, w: State<'_, watch::DirWatch>, path: String) -> Res<()> {
+fn watch_dir(app: AppHandle, window: tauri::Window, w: State<'_, watch::DirWatch>, path: String, pane: Option<u8>) -> Res<()> {
     abs(&path)?;
-    w.watch(app, window.label(), &path)
+    // Each window has up to two file lists (dual pane), each watching its own folder.
+    let pane = pane.unwrap_or(0).min(1);
+    w.watch(app, &format!("{}#{pane}", window.label()), &path)
+}
+
+/// Newer versions from the release service (docs/07-UPDATES.md).
+#[tauri::command]
+async fn updates_check(channel: String) -> Res<updates::Updates> {
+    updates::check(&channel).await
+}
+
+/// Whether this build knows the release service (a build without it never asks).
+#[tauri::command]
+fn updates_configured() -> bool {
+    updates::configured()
+}
+
+/// Open a download or release page, only if it is on the project's GitHub releases.
+#[tauri::command]
+fn updates_open(url: String) -> Res<()> {
+    if !updates::allowed(&url) {
+        return Err("Only downloads from the project's GitHub releases can be opened.".into());
+    }
+    tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -440,19 +645,31 @@ async fn org_plan(app: AppHandle, ai: AiState<'_>, idx: Idx<'_>, inbox: String, 
     abs(&inbox)?;
     abs(&library)?;
     let (ai, idx) = (ai.inner().clone(), idx.inner().clone());
-    organise::plan(&ai, idx, inbox, library, use_ai, |done, total| {
-        let _ = app.emit("org-progress", serde_json::json!({"done": done, "total": total}));
+    organise::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+    organise::plan(&ai, idx, inbox, library, use_ai, org_progress(app)).await
+}
+
+fn org_progress(app: AppHandle) -> organise::Progress {
+    std::sync::Arc::new(move |done, total, what: &str| {
+        let _ = app.emit("org-progress", serde_json::json!({"done": done, "total": total, "what": what}));
     })
-    .await
+}
+
+/// Stops a running plan or move between files; whatever already moved stays journaled.
+#[tauri::command]
+fn org_cancel() {
+    organise::CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Runs only after the user clicks Move in the plan table; every row is re-validated.
 #[tauri::command]
-async fn org_execute(idx: Idx<'_>, inbox: String, library: String, rows: Vec<organise::ExecRow>) -> Res<organise::Batch> {
+async fn org_execute(app: AppHandle, idx: Idx<'_>, inbox: String, library: String, rows: Vec<organise::ExecRow>) -> Res<organise::Batch> {
     abs(&inbox)?;
     abs(&library)?;
     let s = idx.settings();
-    blocking(move || organise::execute(rows, &inbox, &library, &s)).await
+    organise::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+    let p = org_progress(app);
+    blocking(move || organise::execute(rows, &inbox, &library, &s, p)).await
 }
 
 #[tauri::command]
@@ -714,6 +931,9 @@ pub fn run() {
             app.manage(idx);
             Ok(())
         })
+        .register_asynchronous_uri_scheme_protocol("p6thumb", |_ctx, req, responder| {
+            thumbs::serve(&req, Box::new(move |r| responder.respond(r)));
+        })
         .register_asynchronous_uri_scheme_protocol("p6view", |ctx, req, responder| {
             let tokens = ctx.app_handle().state::<Arc<viewer::Tokens>>().inner().clone();
             std::thread::spawn(move || responder.respond(viewer::serve(&tokens, &req)));
@@ -733,13 +953,26 @@ pub fn run() {
             rename_batch,
             dir_size,
             dir_size_cancel,
+            file_hash,
             delete,
+            xfer_clashes,
+            xfer_start,
+            xfer_interrupted,
+            xfer_resume,
+            xfer_discard,
+            job_pause,
+            undo_last,
+            redo_last,
+            history,
             transfer,
             open_path,
             open_with,
             reveal_path,
             watch_dir,
             platform,
+            updates_check,
+            updates_configured,
+            updates_open,
             drag_out,
             clip_set,
             clip_has,
@@ -773,6 +1006,7 @@ pub fn run() {
             ai_history_set,
             org_plan,
             org_execute,
+            org_cancel,
             org_journal,
             org_undo,
             mcp_command,

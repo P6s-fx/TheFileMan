@@ -1,6 +1,5 @@
 // P6 entry point: builds the layout and wires toolbar, menus, shortcuts and events.
 import { listen } from '@tauri-apps/api/event';
-import { getCurrentWebview } from '@tauri-apps/api/webview';
 import './styles.css';
 import { api, errText, type Entry } from './api';
 import {
@@ -27,21 +26,24 @@ import {
   selectedEntries,
   terminalHere,
   ui,
-  undoRename,
+  undoLast,
+  undoRedo,
+  showHistory,
 } from './actions';
 import { toast } from './dialogs';
-import { clear, formatSize, h, on, sep } from './dom';
+import { clear, formatSize, h, on, samePath, sep } from './dom';
 import { icon } from './icons';
-import { buildList, isDraggingOut, listFolderAt, onListContext, viewEntries } from './list';
-import { buildJobs, compressPaths, extractArchive, extractTo, isArchive } from './jobs';
+import { isDraggingOut, listFolderAt, onListContext, viewEntries } from './list';
+import { buildPanes, comparePanes, isDual, openSecond, sameFolderInOther, swapPanes, toggleDual, toOtherPane } from './dual';
+import { buildJobs, compressPaths, extractArchive, extractTo, isArchive, resumeTransfer } from './jobs';
 import { closeMenu, openMenu, type MenuItem } from './menu';
 import { buildRightPanel } from './rightpanel';
 import { indexMenuItem, indexProgress, indexStatus } from './indexpanel';
-import { clipboard, cwd, entries, history, osClip, selection, settings, sortBy, updateSettings, type SortKey, type ViewMode } from './store';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { clipboard, cwd, entries, history, osClip, panes, selection, settings, sortBy, updateSettings, type PaneId, type SortKey, type ViewMode } from './store';
+import { onDragDrop, win } from './win';
 import { buildTitlebar } from './window';
 import { editorItems, loadEditors, openInEditor, preferredEditor } from './editors';
-import { buildTabs, closeTab, cycleTab, initTabs, newTab, tabByNumber } from './tabs';
+import { buildTabs, closeOtherTabs, closeTab, cycleTab, initTabs, newTab, reopenClosedTab, tabByNumber, togglePinTab } from './tabs';
 import { buildTerminal, openTerminal, toggleTerminal } from './terminal';
 import { initTheme } from './theme';
 import type { Cmd } from './palette';
@@ -58,6 +60,7 @@ const openViewer = (e: Entry, list: Entry[]): void =>
 let rp: ReturnType<typeof buildRightPanel>;
 const openSettings = (section?: string): void => void import('./settings').then((m) => m.openSettings(section));
 const organiser = () => import('./organise');
+const sortingHistory = (): void => void organiser().then((m) => m.moveHistory());
 const showShortcuts = (): Promise<void> => import('./shortcuts').then((m) => m.showShortcuts());
 const batchRename = (): void => {
   const sel = selection.get();
@@ -101,7 +104,18 @@ const buildCrumbs = (): HTMLElement => {
       segs.append(b);
     });
     if (s === '/') segs.prepend(h('button', { class: 'crumb', 'data-path': '/', text: '/' }));
+    showEnd();
   };
+  // A long path keeps its end (the current folder) in view; the start gives way.
+  const showEnd = (): void => {
+    segs.scrollLeft = segs.scrollWidth;
+    segs.classList.toggle('clipped', segs.scrollLeft > 0);
+  };
+  new ResizeObserver(showEnd).observe(segs);
+  on(segs, 'wheel', (e) => {
+    segs.scrollLeft += e.deltaY || e.deltaX;
+    segs.classList.toggle('clipped', segs.scrollLeft > 0);
+  }, { passive: true });
   const edit = (): void => {
     input.value = cwd.get();
     segs.hidden = true;
@@ -139,12 +153,12 @@ const buildCrumbs = (): HTMLElement => {
 const shown = (el: Element | null): el is HTMLElement => !!el && (el as HTMLElement).getClientRects().length > 0;
 
 /** [container, element to focus] for each visible pane, in reading order. */
-const panes = (): [HTMLElement, HTMLElement][] => {
+const focusAreas = (): [HTMLElement, HTMLElement][] => {
   const out: [HTMLElement, HTMLElement][] = [];
   const tree = document.querySelector('.tree');
   if (shown(tree)) out.push([tree, tree]);
-  const list = document.querySelector('.list-body');
-  if (shown(list)) out.push([list, list]);
+  // Both file lists in dual pane.
+  for (const list of document.querySelectorAll<HTMLElement>('.list-body')) if (shown(list)) out.push([list, list]);
   const rpBody = document.querySelector('.rp-body');
   if (shown(rpBody)) {
     const first = rpBody.querySelector<HTMLElement>('input.sr-input, textarea.ai-ask, button, input, textarea, [tabindex="0"]');
@@ -157,7 +171,7 @@ const panes = (): [HTMLElement, HTMLElement][] => {
 };
 
 const cyclePane = (dir: number): void => {
-  const p = panes();
+  const p = focusAreas();
   if (!p.length) return;
   const at = p.findIndex(([c]) => c.contains(document.activeElement));
   const next = p[(at + dir + p.length) % p.length];
@@ -176,6 +190,7 @@ const VIEWS: [ViewMode, string, string, string][] = [
   ['details', 'Details', 'v-details', 'Ctrl+Shift+6'],
   ['tiles', 'Tiles', 'v-tiles', 'Ctrl+Shift+7'],
   ['icons', 'Large icons', 'v-icons', 'Ctrl+Shift+2'],
+  ['photos', 'Photos', 'v-photos', 'Ctrl+Shift+3'],
 ];
 
 const setView = (v: ViewMode): void => updateSettings({ view: v });
@@ -227,6 +242,12 @@ const listMenu = (e: MouseEvent, entry: { path: string; is_dir: boolean } | null
         'sep',
         { label: 'Cut', keys: 'Ctrl+X', run: () => copySel(true) },
         { label: 'Copy', keys: 'Ctrl+C', run: () => copySel(false) },
+        ...(isDual()
+          ? [
+              { label: 'Copy to other pane', keys: 'Alt+F5', run: () => toOtherPane(false) },
+              { label: 'Move to other pane', keys: 'Alt+F6', run: () => toOtherPane(true) },
+            ]
+          : []),
         'sep',
         ...(!entry.is_dir && isArchive(entry.path)
           ? [
@@ -240,7 +261,7 @@ const listMenu = (e: MouseEvent, entry: { path: string; is_dir: boolean } | null
         selection.get().size > 1
           ? { label: 'Rename…', keys: 'F2', run: batchRename }
           : { label: 'Rename', keys: 'F2', run: () => ui.startRename(entry.path) },
-        { label: 'Delete', keys: 'Del', run: () => void deleteSel(false), danger: true },
+        { label: 'Delete', keys: 'Delete', run: () => void deleteSel(false), danger: true },
         'sep',
         { label: 'Copy path', keys: 'Ctrl+Shift+C', run: () => void copyPaths() },
         { label: 'Copy name', run: () => void copyNames() },
@@ -256,13 +277,16 @@ const listMenu = (e: MouseEvent, entry: { path: string; is_dir: boolean } | null
         { label: 'Select all', keys: 'Ctrl+A', run: selectAll },
         'sep',
         { label: 'View…', run: () => viewMenu(e.clientX, e.clientY) },
+        { label: isDual() ? 'Single pane' : 'Dual pane', keys: 'Ctrl+\\', run: () => void toggleDual() },
+        ...(isDual() ? [{ label: 'Compare panes', keys: 'Ctrl+Shift+\\', run: () => void comparePanes() }] : []),
         { label: 'Open in Terminal', keys: 'Ctrl+`', run: () => terminalHere(dir) },
         ...editorItems(dir),
         { label: 'Copy folder path', run: () => void copyPaths([dir]) },
         ...pinItems(dir),
         indexMenuItem(dir),
         { label: 'Sort this folder into library…', run: () => void organiser().then((m) => m.sortFolder(dir)) },
-        { label: 'Move history…', run: () => void organiser().then((m) => m.moveHistory()) },
+        { label: 'History (undo / redo)…', run: () => showHistory(sortingHistory) },
+        { label: 'Move history (undo sorting)…', run: sortingHistory },
         { label: `Launch AI CLI here (${settings.get().aiCli})`, run: () => void openTerminal(dir, undefined, settings.get().aiCli) },
         { label: 'Refresh', keys: 'F5', run: () => void refresh() },
         'sep',
@@ -289,18 +313,40 @@ const treeMenu = (e: MouseEvent, path: string, isDir: boolean): void => {
 // ── Splitters ───────────────────────────────────────────────────────────────
 
 const splitter = (kind: 'tree' | 'right' | 'term'): HTMLElement => {
-  const el = h('div', { class: `split split-${kind}`, role: 'separator' });
+  const label = { tree: 'Resize folder tree', right: 'Resize right panel', term: 'Resize terminal' }[kind];
+  const el = h('div', {
+    class: `split split-${kind}`,
+    role: 'separator',
+    tabindex: '0',
+    title: `${label} (drag, or focus and use the arrow keys)`,
+    'aria-label': label,
+    'aria-orientation': kind === 'term' ? 'horizontal' : 'vertical',
+  });
+  // The panel as shown: a small window can show it narrower than its setting.
+  const shown = (): { tree: number; right: number; term: number } => ({
+    tree: (el.previousElementSibling as HTMLElement | null)?.getBoundingClientRect().width ?? settings.get().treeWidth,
+    right: (el.nextElementSibling as HTMLElement | null)?.getBoundingClientRect().width ?? settings.get().rightWidth,
+    term: (el.nextElementSibling as HTMLElement | null)?.getBoundingClientRect().height || settings.get().terminalHeight,
+  });
+  const apply = (base: ReturnType<typeof shown>, dx: number, dy: number): void => {
+    if (kind === 'tree') updateSettings({ treeWidth: Math.round(Math.max(160, Math.min(600, base.tree + dx))) });
+    if (kind === 'right') updateSettings({ rightWidth: Math.round(Math.max(260, Math.min(720, base.right - dx))) });
+    if (kind === 'term') updateSettings({ terminalHeight: Math.round(Math.max(100, Math.min(innerHeight - 200, base.term - dy))) });
+  };
+  on(el, 'keydown', (e) => {
+    const step = e.shiftKey ? 64 : 16;
+    const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    apply(shown(), d[0], d[1]);
+  });
   on(el, 'pointerdown', (e) => {
     e.preventDefault();
     el.setPointerCapture(e.pointerId);
-    const s0 = settings.get();
+    const base = shown();
     const x0 = e.clientX;
     const y0 = e.clientY;
-    const move = (ev: PointerEvent): void => {
-      if (kind === 'tree') updateSettings({ treeWidth: Math.max(160, Math.min(600, s0.treeWidth + ev.clientX - x0)) });
-      if (kind === 'right') updateSettings({ rightWidth: Math.max(260, Math.min(720, s0.rightWidth - (ev.clientX - x0))) });
-      if (kind === 'term') updateSettings({ terminalHeight: Math.max(100, Math.min(innerHeight - 200, s0.terminalHeight - (ev.clientY - y0))) });
-    };
+    const move = (ev: PointerEvent): void => apply(base, ev.clientX - x0, ev.clientY - y0);
     const up = (): void => {
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', up);
@@ -372,14 +418,24 @@ const commandList = (): Cmd[] => {
     { label: 'Copy', keys: 'Ctrl+C', run: () => copySel(false) },
     { label: 'Paste', keys: 'Ctrl+V', run: () => void paste() },
     { label: 'Select all', keys: 'Ctrl+A', run: selectAll },
+    { label: 'Filter this folder', keys: '/ or Ctrl+Shift+F', run: () => ui.filter() },
     { label: sel.length > 1 ? `Rename ${sel.length} items…` : 'Rename', keys: 'F2', run: () => (sel.length > 1 ? batchRename() : one && ui.startRename(one.path)) },
-    { label: 'Undo rename', keys: 'Ctrl+Z', run: () => void undoRename() },
+    { label: 'Undo last change', keys: 'Ctrl+Z', run: () => void undoLast() },
+    { label: 'Redo', keys: 'Ctrl+Y', run: () => void undoRedo(true) },
+    { label: 'History (undo / redo changes)…', run: () => showHistory(sortingHistory) },
     { label: 'Delete (Recycle Bin)', keys: 'Delete', run: () => void deleteSel(false) },
     { label: 'Delete permanently', keys: 'Shift+Delete', run: () => void deleteSel(true) },
     { label: 'Copy path', keys: 'Ctrl+Shift+C', run: () => void copyPaths() },
     { label: 'Copy name', run: () => void copyNames() },
     { label: 'Compress selection to ZIP', run: () => void compressPaths(sel.map((e) => e.path)) },
-    ...(one && !one.is_dir && isArchive(one.path) ? [{ label: 'Extract here', run: () => void extractArchive(one.path, null) }] : []),
+    ...(one && !one.is_dir && isArchive(one.path)
+      ? [
+          { label: 'Extract here', run: () => void extractArchive(one.path, null) },
+          { label: 'Extract to…', run: () => void extractTo(one.path) },
+        ]
+      : []),
+    ...(one?.is_dir ? [{ label: 'Open in new tab', run: () => newTab(one.path, false) }] : []),
+    indexMenuItem(one?.is_dir ? one.path : dir),
     { label: 'Properties (folder size)', keys: 'Alt+Enter', run: () => void properties(one?.path ?? dir) },
     { label: isWindows ? 'Show in Explorer' : 'Show in system file manager', run: () => void reveal(one?.path ?? dir) },
     { label: 'Pin or unpin folder', keys: 'Ctrl+D', run: () => togglePin(one?.is_dir ? one.path : dir) },
@@ -389,6 +445,18 @@ const commandList = (): Cmd[] => {
     ...(ed ? [{ label: `Open folder in ${ed.name}`, keys: 'Ctrl+Shift+E', run: () => openInEditor(ed.id, dir) }] : []),
     { label: 'New tab', keys: 'Ctrl+T', run: () => newTab(dir) },
     { label: 'Close tab', keys: 'Ctrl+W', run: () => closeTab() },
+    { label: 'Reopen closed tab', keys: 'Ctrl+Shift+T', run: reopenClosedTab },
+    { label: 'Pin or unpin this tab', run: () => togglePinTab() },
+    { label: 'Close other tabs', run: () => closeOtherTabs() },
+    { label: 'Save tabs as session…', run: () => void import('./sessions').then((m) => m.saveSession()) },
+    { label: 'Open saved session…', run: () => void import('./sessions').then((m) => m.openSession()) },
+    { label: s.dual ? 'Single pane' : 'Dual pane (two lists side by side)', keys: 'Ctrl+\\', run: () => void toggleDual() },
+    { label: 'Compare panes (mark missing and newer files)', keys: 'Ctrl+Shift+\\', run: () => void comparePanes() },
+    { label: 'Copy selection to the other pane', keys: 'Alt+F5', run: () => toOtherPane(false) },
+    { label: 'Move selection to the other pane', keys: 'Alt+F6', run: () => toOtherPane(true) },
+    { label: 'Show this folder in the other pane', run: sameFolderInOther },
+    ...(s.dual ? [{ label: 'Swap panes', run: () => void swapPanes() }] : []),
+    { label: s.dualStacked ? 'Dual pane: side by side' : 'Dual pane: one above the other', run: () => updateSettings({ dual: true, dualStacked: !s.dualStacked }) },
     { label: 'New window', keys: 'Ctrl+N', run: () => void api.windowNew(dir).catch((er) => toast(errText(er), 'error')) },
     ...VIEWS.map(([v, label, , keys]) => ({ label: `View: ${label.toLowerCase()}`, keys, run: () => setView(v) })),
     sortCmd('name', 'name'),
@@ -401,7 +469,7 @@ const commandList = (): Cmd[] => {
     { label: 'Search panel', keys: 'Alt+2', run: panel('search') },
     { label: 'Chat', keys: 'Alt+3', run: panel('chat') },
     { label: 'Sort this folder into library…', run: () => void organiser().then((m) => m.sortFolder(dir)) },
-    { label: 'Move history (undo sorting)', run: () => void organiser().then((m) => m.moveHistory()) },
+    { label: 'Move history (undo sorting)…', run: () => void organiser().then((m) => m.moveHistory()) },
     { label: 'Settings', keys: 'Ctrl+,', run: () => openSettings() },
     { label: 'Keyboard shortcuts', keys: 'F1', run: () => void showShortcuts() },
   ];
@@ -424,7 +492,9 @@ const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
     if (ctrl && k === ',') return void (e.preventDefault(), openSettings());
     if (k === 'F1' || (ctrl && k === '/')) return void (e.preventDefault(), void showShortcuts());
     if (document.querySelector('.overlay')) return;
+    if (e.altKey && (k === 'F5' || k === 'F6') && !ctrl) return void (e.preventDefault(), toOtherPane(k === 'F6'));
     if (k === 'F6') return void (e.preventDefault(), cyclePane(e.shiftKey ? -1 : 1));
+    if (ctrl && !e.altKey && e.code === 'Backslash') return void (e.preventDefault(), e.shiftKey ? void comparePanes() : void toggleDual());
     if (e.altKey && !ctrl && !e.shiftKey && /^Digit[123]$/.test(e.code)) {
       e.preventDefault();
       updateSettings({ rightOpen: true });
@@ -451,14 +521,16 @@ const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
       void properties(sel[0]?.path ?? cwd.get());
     } else if (k === 'F5') void refresh();
     else if (ctrl && !e.shiftKey && k.toLowerCase() === 't') newTab(cwd.get());
+    else if (ctrl && e.shiftKey && k.toLowerCase() === 't') reopenClosedTab();
     else if (ctrl && !e.shiftKey && k.toLowerCase() === 'w') closeTab();
-    else if (ctrl && e.shiftKey && k.toLowerCase() === 'w') void getCurrentWindow().close();
+    else if (ctrl && e.shiftKey && k.toLowerCase() === 'w') void win.close();
     else if (ctrl && !e.shiftKey && k.toLowerCase() === 'n') void api.windowNew(cwd.get()).catch((er) => toast(errText(er), 'error'));
     else if (ctrl && !e.shiftKey && !e.altKey && /^[1-9]$/.test(k)) tabByNumber(Number(k));
-    else if (ctrl && e.shiftKey && (e.code === 'Digit6' || e.code === 'Digit7' || e.code === 'Digit2'))
-      setView(e.code === 'Digit6' ? 'details' : e.code === 'Digit7' ? 'tiles' : 'icons');
+    else if (ctrl && e.shiftKey && ['Digit6', 'Digit7', 'Digit2', 'Digit3'].includes(e.code))
+      setView(({ Digit6: 'details', Digit7: 'tiles', Digit2: 'icons', Digit3: 'photos' } as const)[e.code as 'Digit6']);
     else if ((ctrl && k.toLowerCase() === 'l') || (e.altKey && k.toLowerCase() === 'd')) crumbs.edit?.();
     else if (ctrl && e.shiftKey && k.toLowerCase() === 'n') void newFolder();
+    else if (ctrl && e.shiftKey && k.toLowerCase() === 'f') ui.filter();
     else if (ctrl && e.shiftKey && k.toLowerCase() === 'c') void copyPaths();
     else if (ctrl && e.shiftKey && k.toLowerCase() === 'e') {
       const ed = preferredEditor();
@@ -470,10 +542,13 @@ const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
       const sel = selectedEntries();
       togglePin(sel.length === 1 && sel[0].is_dir ? sel[0].path : cwd.get());
     } else if (ctrl && k.toLowerCase() === 'c') copySel(false);
+    // Held keys repeat: never repeat an action that changes files.
+    else if (e.repeat && ((ctrl && 'xvzy'.includes(k.toLowerCase())) || k === 'Delete')) handled = true;
     else if (ctrl && k.toLowerCase() === 'x') copySel(true);
     else if (ctrl && k.toLowerCase() === 'v') void paste();
     else if (ctrl && k.toLowerCase() === 'a') selectAll();
-    else if (ctrl && !e.shiftKey && k.toLowerCase() === 'z') void undoRename();
+    else if (ctrl && !e.shiftKey && k.toLowerCase() === 'z') void undoLast();
+    else if (ctrl && ((!e.shiftKey && k.toLowerCase() === 'y') || (e.shiftKey && k.toLowerCase() === 'z'))) void undoRedo(true);
     else if (k === 'Delete') void deleteSel(e.shiftKey);
     else handled = false;
     if (handled) e.preventDefault();
@@ -487,11 +562,10 @@ const osDrop = async (): Promise<void> => {
   const at = (x: number, y: number): { target: string; el: HTMLElement | null } => {
     const r = window.devicePixelRatio || 1;
     const el = document.elementFromPoint(x / r, y / r);
-    const row = el?.closest<HTMLElement>('.row[data-dir="1"], .tree-row[data-dir="1"], .crumb[data-path], .tab[data-path]') ?? null;
+    const row = el?.closest<HTMLElement>('.row[data-dir="1"], .tree-row[data-dir="1"], .crumb[data-path], .tab[data-path], .list-body[data-path]') ?? null;
     return { target: row?.dataset.path ?? listFolderAt(x / r, y / r) ?? cwd.get(), el: row };
   };
-  await getCurrentWebview().onDragDropEvent((ev) => {
-    const p = ev.payload;
+  await onDragDrop((p) => {
     // Files we are dragging out to another app must not be copied back in here.
     if (isDraggingOut()) {
       if (p.type !== 'over') document.body.classList.remove('os-drag');
@@ -553,8 +627,9 @@ const start = async (): Promise<void> => {
     iconBtn('refresh', 'Refresh (F5)', () => void refresh()),
     crumbs,
     iconBtn('newfolder', 'New folder (Ctrl+Shift+N)', () => void newFolder()),
-    iconBtn('copy', 'Copy path (Ctrl+Shift+C)', () => void copyPaths()),
+    iconBtn('copy-path', 'Copy path (Ctrl+Shift+C)', () => void copyPaths()),
     viewBtn,
+    iconBtn('dual', 'Dual pane (Ctrl+\\)', () => void toggleDual()),
     iconBtn('terminal', 'Terminal (Ctrl+`)', () => toggleTerminal(cwd.get())),
     iconBtn('panel', 'Toggle right panel', () => updateSettings({ rightOpen: !settings.get().rightOpen })),
     iconBtn('settings', 'Settings (Ctrl+,)', openSettings),
@@ -580,7 +655,7 @@ const start = async (): Promise<void> => {
   applyPanels();
   settings.sub(applyPanels);
 
-  buildList(center);
+  buildPanes(center);
   viewerHost = center;
   ui.preview = preview;
   ui.view = async (path: string): Promise<void> => {
@@ -603,10 +678,14 @@ const start = async (): Promise<void> => {
   await buildTree(left);
 
   void listen<string>('dir-changed', (ev) => {
-    if (ev.payload === cwd.get()) {
-      void refresh();
-      void refreshTreeNode(ev.payload);
-    }
+    // Either pane may show the changed folder.
+    let hit = false;
+    for (const i of [0, 1] as PaneId[])
+      if (samePath(ev.payload, panes[i].cwd.get())) {
+        hit = true;
+        void refresh(i);
+      }
+    if (hit) void refreshTreeNode(ev.payload);
   });
   on(window, 'contextmenu', (e) => e.preventDefault()); // no browser menu anywhere
 
@@ -616,15 +695,23 @@ const start = async (): Promise<void> => {
   on(window, 'focus', checkOsClip);
   if ('requestIdleCallback' in window) requestIdleCallback(warm, { timeout: 4000 });
   else setTimeout(warm, 2000);
+  // New version? Asked at most once a day, a little after start-up (docs/07-UPDATES.md).
+  if (win.label === 'main') setTimeout(() => void import('./updates').then((m) => m.backgroundCheck()), 10_000);
   const places = await api.places();
   const home = places.find((p) => p.kind === 'home') ?? places[0];
   if (home) await initTabs(home.path);
+  void openSecond();
   // `p6 <folder>` at startup, or from a second launch (single instance).
   const start = await api.startupPath().catch(() => null);
   if (start) newTab(start);
-  void getCurrentWindow().listen<string>('open-path', (e) => newTab(e.payload));
+  void win.listen<string>('open-path', (e) => newTab(e.payload));
   paintNav();
   ui.focusList();
+  // Copies or moves a crash stopped: offer to finish them (first window only).
+  if (win.label === 'main')
+    void api.xferInterrupted().then((l) => {
+      if (l.length) void import('./transfer').then((m) => m.offerResume((id) => void resumeTransfer(id)));
+    }, () => {});
 };
 
 void start();

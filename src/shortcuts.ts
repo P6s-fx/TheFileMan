@@ -6,7 +6,7 @@ const GROUPS: [string, [string, string][]][] = [
   [
     'Move around',
     [
-      ['F6 / Shift+F6', 'Next / previous pane: folders, files, right panel, terminal'],
+      ['F6 / Shift+F6', 'Next / previous pane: folder tree, file list (both in dual pane), right panel, terminal'],
       ['Alt+D or Ctrl+L', 'Type a path in the address bar'],
       ['Alt+← / Alt+→ / Alt+↑', 'Back / forward / up one folder'],
       ['Backspace', 'Up one folder'],
@@ -30,12 +30,13 @@ const GROUPS: [string, [string, string][]][] = [
     'Select and edit',
     [
       ['Shift+arrows', 'Extend the selection'],
-      ['Ctrl+Space', 'Add or remove the focused item'],
+      ['Ctrl+Space', 'Peek at the focused file (Settings → Files can make it add/remove the item instead)'],
       ['Ctrl+A', 'Select all'],
+      ['/ or Ctrl+Shift+F', 'Filter this folder: keep only names containing what you type (Esc clears)'],
       ['Ctrl+C / Ctrl+X / Ctrl+V', 'Copy / cut / paste'],
       ['Ctrl+Shift+C', 'Copy path'],
       ['F2', 'Rename (several selected: batch rename with a preview)'],
-      ['Ctrl+Z', 'Undo the last rename'],
+      ['Ctrl+Z / Ctrl+Y', 'Undo / redo the last rename, move, copy, delete or new item (History in the palette)'],
       ['Ctrl+Shift+N', 'New folder'],
       ['Delete / Shift+Delete', 'Recycle Bin / delete permanently'],
       ['F5', 'Refresh'],
@@ -45,11 +46,20 @@ const GROUPS: [string, [string, string][]][] = [
     'Tabs and views',
     [
       ['Ctrl+T / Ctrl+W', 'New tab / close tab'],
+      ['Ctrl+Shift+T', 'Reopen the last closed tab (right-click a tab to pin it; sessions are in the palette)'],
       ['Ctrl+Tab / Ctrl+Shift+Tab', 'Next / previous tab'],
       ['Ctrl+N / Ctrl+Shift+W', 'New window / close this window'],
       ['Ctrl+Shift+E', 'Open the current folder in your code editor (VS Code, Cursor, …)'],
       ['Ctrl+1 … Ctrl+9', 'Go to tab'],
-      ['Ctrl+Shift+6 / 7 / 2', 'Details / tiles / large icons'],
+      ['Ctrl+Shift+6 / 7 / 2 / 3', 'Details / tiles / large icons / photos (Ctrl+wheel steps through them)'],
+    ],
+  ],
+  [
+    'Dual pane',
+    [
+      ['Ctrl+\\', 'Two file lists side by side, or back to one (one above the other: in the palette)'],
+      ['Alt+F5 / Alt+F6', 'Copy / move the selection to the other pane'],
+      ['Ctrl+Shift+\\', 'Compare panes: mark what is missing, newer or different, and select it'],
     ],
   ],
   [

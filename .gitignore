@@ -5,3 +5,5 @@ src-tauri/gen/schemas
 *.log
 .env
 .env.*
+server/target
+!.env.example

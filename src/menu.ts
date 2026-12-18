@@ -63,7 +63,9 @@ export const openMenu = (x: number, y: number, items: MenuItem[]): void => {
       const k = e.key.toLowerCase();
       const from = i + 1;
       const order = [...enabled.slice(from), ...enabled.slice(0, from)];
-      order.find((b) => (b.textContent ?? '').trim().toLowerCase().startsWith(k))?.focus();
+      // Match the label itself: skip a leading tick mark ("✓  Name") and spaces.
+      const label = (b: HTMLElement): string => (b.querySelector('.menu-label')?.textContent ?? b.textContent ?? '').replace(/^[\s✓]+/, '').toLowerCase();
+      order.find((b) => label(b).startsWith(k))?.focus();
     } else return;
     e.preventDefault();
     e.stopPropagation();

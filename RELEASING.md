@@ -41,6 +41,8 @@ The version lives in three files and they must match:
 6. **Wait for the Release workflow** (Actions tab, about 20–30 minutes). It runs the tests again, builds Windows (NSIS, MSI) and Linux (AppImage, deb, rpm) installers, creates a **draft** release with them, and adds `SHA256SUMS.txt`.
 7. **Review and publish the draft** on the Releases page: check the assets are all there, paste the changelog section into the notes, then press **Publish release**. A tag with a hyphen (`v0.8.0-beta.1`) is marked as a pre-release automatically.
 
+8. **Release notes go out by themselves.** Publishing runs the **Release notes** workflow, which sends that version's `CHANGELOG.md` section and its downloads to the release service (`server/`, docs/07-UPDATES.md). P6 then shows the update notice, and the website lists the version. If a note needs fixing, edit `CHANGELOG.md` and run that workflow again for the tag.
+
 ## If something goes wrong
 
 - **The workflow failed before the release was created:** fix the problem, then move the tag to the fixed commit:
@@ -72,9 +74,13 @@ The updater refuses any update that is not signed with this key, so it must neve
 
 ### 2. Windows code signing (costs money or an application)
 
-Without it, SmartScreen warns on first download (explained in INSTALL.md). Pick one route:
-- **A certificate from a certificate authority** (OV code signing). Since 2023 these come on a hardware token or a cloud HSM, so CI signs through the vendor's cloud signing tool rather than a `.pfx` file.
-- **A cloud signing service** (for example Azure Trusted Signing), where the identity is verified once and CI signs with a service credential.
-- **Free signing for open-source projects** (for example SignPath Foundation), if the project is accepted.
+Without it, Windows shows "Unknown publisher" and SmartScreen warns on first download (explained in INSTALL.md). Signing replaces "Unknown publisher" with a verified name. SmartScreen still warns until the signed file has built up download reputation; since 2024 an EV certificate no longer skips that.
 
-Whichever route: store the credentials as repository secrets, then the release workflow gets one signing step and `tauri.conf.json` gets `bundle.windows.signCommand`. Never commit a certificate, key or password.
+Routes for a maintainer in India (checked 2026-12):
+1. **SignPath Foundation** (free for open source). Requirements: an OSI license (MIT is fine), builds from GitHub Actions, MFA on the accounts, and a published code-signing policy. The publisher shown is "SignPath Foundation", not P6s.
+2. **Certum Open Source Code Signing** (about €69 a year with the SimplySign cloud key, more with a card reader). It is issued to the maintainer as an individual, so the publisher shown is "Param Suthar". The cloud key signs from CI.
+3. **OV certificate** (Sectigo, SSL.com, GlobalSign, DigiCert; roughly US$200–500 a year). The key must live on a hardware token or a cloud HSM (for example SSL.com eSigner). For a company name, register the business first (GST/Udyam) so the CA can verify "P6s".
+4. **Microsoft Store** (individual developer registration is free). An MSIX submitted to the Store is re-signed by Microsoft and installs without SmartScreen warnings. Users who download the MSI from GitHub still need one of the routes above.
+5. **Azure Artifact Signing** (formerly Trusted Signing, about US$10 a month): not available yet for individuals or companies in India; revisit later.
+
+Whichever route: store the credentials as repository secrets, sign in the release workflow (`bundle.windows.signCommand` in `tauri.conf.json`, or `certificateThumbprint` for a local certificate), and verify with `signtool verify /pa`. Never commit a certificate, key or password.

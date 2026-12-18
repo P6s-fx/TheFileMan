@@ -2,6 +2,7 @@
 import { getVersion } from '@tauri-apps/api/app';
 import { installedEditors } from './editors';
 import { h, on } from './dom';
+import { titleBar, trapFocus } from './dialogs';
 import { DEFAULT_SETTINGS, settings, updateSettings, type Settings } from './store';
 import { ACCENT_PRESETS, SELECTION_PRESETS } from './theme';
 import { refresh } from './actions';
@@ -9,6 +10,7 @@ import { clearRecent } from './recent';
 import { api } from './api';
 import { listShells } from './terminal';
 import { buildAiSettings } from './aisettings';
+import { buildUpdatesSettings } from './updates';
 import type { OpenHow } from './filetypes';
 
 const row = (label: string, hint: string, control: Node): HTMLElement =>
@@ -50,7 +52,7 @@ const colorPicker = (key: 'accent' | 'selection', presets: string[]): HTMLElemen
   return wrap;
 };
 
-const toggle = (key: 'showHidden' | 'showExtensions' | 'recentFiles', after?: () => void): HTMLElement => {
+const toggle = (key: 'showHidden' | 'showExtensions' | 'recentFiles' | 'queueCopies' | 'thumbnails', after?: () => void): HTMLElement => {
   const input = h('input', { type: 'checkbox', class: 'switch', role: 'switch' });
   input.checked = settings.get()[key];
   on(input, 'change', () => {
@@ -208,6 +210,7 @@ let open = false;
 export const openSettings = (section?: string): void => {
   if (open) return;
   open = true;
+  const prevFocus = document.activeElement as HTMLElement | null;
   const sections: [string, HTMLElement][] = [
     [
       'Appearance',
@@ -231,7 +234,20 @@ export const openSettings = (section?: string): void => {
         {},
         row('Show hidden files', 'Dot-files and files with the Hidden or System attribute.', toggle('showHidden', () => void refresh())),
         row('Show file extensions', '', toggle('showExtensions')),
+        row('Typing in the list', 'Jump selects the first name that starts with what you type. Filter keeps only names that contain it (/ always opens the filter).', segmented('typing', [['jump', 'Jump to name'], ['filter', 'Filter']])),
+        row('Show thumbnails', 'Pictures, videos and documents show a preview in Tiles, Large icons and Photos. Made on this computer and kept in a small cache.', toggle('thumbnails')),
+        row('Ctrl+Space', 'Peek shows the focused file in a quick preview, like PowerToys Peek (Space does the same). Ctrl+Click still adds or removes items.', segmented('ctrlSpace', [['peek', 'Peek'], ['select', 'Add / remove item']])),
         row('Remember recent files', 'Files you open from P6, for Ctrl+P. Kept only on this computer.', h('div', { class: 'set-inline' }, toggle('recentFiles', () => settings.get().recentFiles || clearRecent()), clearRecentBtn())),
+      ),
+    ],
+    [
+      'Copy and move',
+      h(
+        'div',
+        {},
+        row('When names clash', 'What to do when a copied or moved item has the same name as one already there.', segmented('clashDefault', [['ask', 'Ask'], ['both', 'Keep both'], ['skip', 'Skip']])),
+        row('Check copies', 'Quick compares size and date; Full reads both files byte for byte (slower).', segmented('verify', [['off', 'Off'], ['quick', 'Quick'], ['full', 'Full']])),
+        row('One copy at a time', 'Copies started while another runs wait their turn. Off: they run side by side.', toggle('queueCopies')),
       ),
     ],
     [
@@ -248,6 +264,7 @@ export const openSettings = (section?: string): void => {
     ['Terminal', h('div', {}, row('Default shell', 'Used by the + button, Ctrl+` and "Open in Terminal". The ⌄ button opens any other shell.', shellPicker()))],
     ['AI', buildAiSettings()],
     ['Integrations', integrations()],
+    ['Software updates', buildUpdatesSettings()],
     ['Indexing', h('div', { class: 'set-soon', text: 'Indexed folders, exclusions, sensitive files and private folders are managed in the Index tab of the right panel.' })],
     [
       'About',
@@ -256,7 +273,7 @@ export const openSettings = (section?: string): void => {
         { class: 'about' },
         aboutVersion(),
         h('p', { text: 'An open-source project by P6s (p6s.in). Source code, releases and issues: github.com/P6s-fx/TheFileMan' }),
-        h('p', { text: 'No telemetry, no accounts, no servers. Your files stay on this computer.' }),
+        h('p', { text: 'No telemetry and no accounts. Your files stay on this computer. The only thing P6 asks a server for by itself is whether a new version exists (Software updates, can be turned off).' }),
         h('p', { text: 'Licence: MIT. Built with open-source components; RAR extraction uses UnRAR by Alexander Roshal.' }),
         noticesButton(),
       ),
@@ -285,7 +302,7 @@ export const openSettings = (section?: string): void => {
   const box = h(
     'div',
     { class: 'modal settings', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Settings' },
-    h('div', { class: 'modal-title', text: 'Settings' }),
+    titleBar('Settings', () => close()),
     h('div', { class: 'set-wrap' }, nav, content),
     h('div', { class: 'modal-actions' }, reset, done),
   );
@@ -293,12 +310,14 @@ export const openSettings = (section?: string): void => {
   const close = (): void => {
     overlay.remove();
     open = false;
+    prevFocus?.focus();
   };
   on(done, 'click', close);
   on(overlay, 'mousedown', (e) => {
     if (e.target === overlay) close();
   });
   on(overlay, 'keydown', (e) => {
+    trapFocus(box, e);
     if (e.key === 'Escape') {
       e.stopPropagation();
       close();

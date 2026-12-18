@@ -3,6 +3,7 @@
 // sheets and documents arrive as data and are rendered with textContent only.
 import { api, errText, type Entry } from './api';
 import { openWith, reveal } from './actions';
+import { toast } from './dialogs';
 import { extractArchive } from './jobs';
 import { baseName, formatSize, h, on } from './dom';
 import { fileKind, icon } from './icons';
@@ -206,7 +207,7 @@ export const openViewer = (entry: Entry, siblings: Entry[]): void => {
       return b;
     };
     const openBtn = h('button', { class: 'btn', text: 'Open' });
-    on(openBtn, 'click', () => void api.openPath(files[index].path).catch(() => {}));
+    on(openBtn, 'click', () => void api.openPath(files[index].path).catch((e) => toast(errText(e), 'error')));
     const actions = h('div', { class: 'v-actions' }, openBtn);
     if (isWindows) {
       const ow = h('button', { class: 'btn', text: 'Open with…' });
@@ -216,7 +217,7 @@ export const openViewer = (entry: Entry, siblings: Entry[]): void => {
     actions.append(
       btn('back', 'Previous (←)', () => step(-1)),
       btn('forward', 'Next (→)', () => step(1)),
-      btn('folder', 'Show in folder', () => void reveal(files[index].path)),
+      btn('folder', 'Show in Explorer', () => void reveal(files[index].path)),
       btn('close', 'Close (Esc)', closeViewer),
     );
     panel = h(
