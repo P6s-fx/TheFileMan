@@ -4,6 +4,25 @@ Notable changes to P6 File Manager. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-18
+
+Phase 15: power and developer tools.
+
+### Added
+- **Git**: a Git column (Modified, Added, Untracked, Ignored, Conflict), the branch with commits ahead/behind and the number of changes in the status bar, and Commit (pick the files), Pull, Push, Fetch and "Compare with the last commit" from the palette, the status-bar Git menu and the right-click menu.
+- **Disk usage** (palette, or right-click a folder or drive): a map of what takes the space plus a sorted list. Enter goes in, Backspace goes up, Delete sends to the Recycle Bin.
+- **Find duplicates**: true duplicates only (same content, checked in three steps), keep the newest, the oldest or the shortest path, and one copy in every group always stays. Ctrl+Z puts them all back.
+- **Sync folders**: one way or both ways, optional mirror (remove what the other side doesn't have) and content check. You see the plan first and can untick lines; one Ctrl+Z undoes the whole sync.
+- **Rules organiser**: "files matching … → move to / rename to / recycle", for example `ext:pdf age:>30d` → `Archive\{year}`. Preview first; one Ctrl+Z undoes the run.
+- **Search filter `age:`**: `age:>30d`, `age:<2w` (h, d, w, m, y).
+- **Your own shortcuts**: Settings → Shortcuts gives any command its own keys; it asks before taking keys another command uses.
+- **Search in Settings**: a box above the sections finds any setting.
+- **Custom actions**: run a program of yours on the selection from the right-click menu, the palette or an optional toolbar button (Settings → Custom actions).
+- **Address bar**: `@home`, `@desktop`, `@documents`, `@downloads`, `@temp` and your own aliases (Settings → Files), `%APPDATA%`, `$HOME`, `~`, and `>command` to run a command in the open folder.
+
+### Fixed
+- Settings: the "Reset appearance" button showed on every page; it now shows only on Appearance.
+
 ## [0.14.0] - 2026-12-18
 
 Phase 14: archives as folders, richer previews.

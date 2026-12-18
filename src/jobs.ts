@@ -1,12 +1,11 @@
 // Background jobs (extract / compress): start them, show progress with Cancel
 // in the status bar, and report the result. Work happens in Rust (jobs.rs).
 import { listen } from '@tauri-apps/api/event';
-import { open } from '@tauri-apps/plugin-dialog';
-import { api, errText, type XferData } from './api';
-import { refresh, withGuard } from './actions';
-import { modal, toast } from './dialogs';
-import { baseName, formatSize, h, on, parentOf, samePath } from './dom';
-import { cwd, panes, selection, settings, type PaneId } from './store';
+import { api, type XferData } from './api';
+import { refresh } from './actions';
+import { toast } from './dialogs';
+import { formatSize, h, on, parentOf, samePath } from './dom';
+import { cwd, panes, selection, type PaneId } from './store';
 import { ARCHIVE } from './filetypes';
 
 interface Job {
@@ -20,8 +19,8 @@ interface Job {
   speed?: { at: number; done: number; bps: number };
   /** Folders to refresh after a transfer (source folder of a move). */
   from?: string[];
-  /** Run when the job ends well (archive changes refresh the panes showing them). */
-  after?: () => void;
+  /** Run when the job ends well, with the job's result data (archive changes refresh panes; tools show results). */
+  after?: (data: unknown) => void;
 }
 
 interface Done { id: number; ok: boolean; cancelled: boolean; message: string; output: string | null; data?: XferData | null }
@@ -33,7 +32,7 @@ let host: HTMLElement;
 
 export const isArchive = (name: string): boolean => ARCHIVE.test(name);
 
-export const track = (id: number, label: string, redo?: Job['redo'], from?: string[], after?: () => void): void => {
+export const track = (id: number, label: string, redo?: Job['redo'], from?: string[], after?: Job['after']): void => {
   const bar = h('span', { class: 'job-fill' });
   const text = h('span', { class: 'job-text', text: label });
   const cancel = h('button', { class: 'job-x', title: 'Cancel', 'aria-label': `Cancel: ${label}`, text: '✕' });
@@ -65,13 +64,13 @@ const finish = async ({ id, ok, cancelled, message, output, data }: Done): Promi
   job?.el.remove();
   jobs.delete(id);
   if (!ok && job?.redo && (message === 'P6:PASSWORD' || message === 'P6:BADPASSWORD')) {
-    const pw = await askPassword(job.label.replace(/^Extracting /, ''), message === 'P6:BADPASSWORD');
+    const pw = await import('./arcjobs').then((m) => m.askPassword(job.label.replace(/^Extracting /, ''), message === 'P6:BADPASSWORD'));
     if (pw) job.redo(pw);
     return;
   }
   if (cancelled) toast('Cancelled', 'info');
   else toast(message, ok ? 'ok' : 'error');
-  if (ok && job?.after) return job.after();
+  if (ok && job?.after) return job.after(data);
   if (job?.from) {
     // A transfer: refresh where it touched, select what it made, list what failed.
     // Each pane that shows a folder it touched (dual pane: often both).
@@ -88,62 +87,6 @@ const finish = async ({ id, ok, cancelled, message, output, data }: Done): Promi
     await refresh();
     selection.set(new Set([output]));
   }
-};
-
-/** Extract `path` into a new folder next to it (dest = null) or into `dest`. */
-export const extractArchive = async (path: string, dest: string | null, password: string | null = null): Promise<void> => {
-  const id = await withGuard((force) => api.extract(path, dest, force, password));
-  if (id !== undefined) track(id, `Extracting ${baseName(path)}`, (pw) => void extractArchive(path, dest, pw));
-};
-
-/** Ask for an archive's password. Kept only in memory for the one extraction. */
-const askPassword = async (name: string, wrong: boolean): Promise<string> => {
-  const input = h('input', { type: 'password', class: 'ai-input', 'aria-label': 'Password', autocomplete: 'off' }) as HTMLInputElement;
-  const body = h('div', {}, h('p', { text: `${wrong ? 'Wrong password. ' : ''}"${name}" is password-protected.` }), input);
-  on(input, 'keydown', (e) => {
-    if (e.key === 'Enter') (input.closest('.modal')?.querySelector('.btn.primary') as HTMLElement | null)?.click();
-  });
-  setTimeout(() => input.focus());
-  const ok = await modal({ title: 'Password', body, buttons: [{ label: 'Cancel', value: '' }, { label: 'Extract', value: 'ok', primary: true }] });
-  return ok ? input.value : '';
-};
-
-export const extractTo = async (path: string): Promise<void> => {
-  const dir = await open({ directory: true, multiple: false, defaultPath: parentOf(path) ?? undefined, title: 'Extract to' });
-  if (typeof dir === 'string') await extractArchive(path, dir);
-};
-
-export const compressPaths = async (paths: string[], format: 'zip' | '7z' | 'tar.zst' = 'zip'): Promise<void> => {
-  if (!paths.length) return;
-  const id = await withGuard((force) => api.compress(paths, force, format));
-  if (id !== undefined) track(id, `Compressing ${paths.length === 1 ? baseName(paths[0]) : `${paths.length} items`}`);
-};
-
-/** Copy or move with the transfer engine: ask about clashes, then run it as a job. */
-export const startTransfer = async (paths: string[], dest: string, isMove: boolean): Promise<boolean> => {
-  const s = settings.get();
-  let choices: Record<string, 'replace' | 'skip' | 'both'> = {};
-  const clashes = await api.xferClashes(paths, dest, isMove).catch((e) => (toast(errText(e), 'error'), null));
-  if (!clashes) return false;
-  if (clashes.length) {
-    if (s.clashDefault === 'ask') {
-      const got = await import('./transfer').then((m) => m.askClashes(clashes, isMove));
-      if (!got) return false;
-      choices = got;
-    } else for (const c of clashes) choices[c.src] = s.clashDefault;
-  }
-  const id = await withGuard((force) => api.xferStart(paths, dest, isMove, choices, s.verify, s.queueCopies, force));
-  if (id === undefined) return false;
-  const what = paths.length === 1 ? baseName(paths[0]) : `${paths.length} items`;
-  const from = [...new Set(paths.map((p) => parentOf(p) ?? ''))];
-  track(id, `${isMove ? 'Moving' : 'Copying'} ${what}`, undefined, isMove ? from : []);
-  return true;
-};
-
-/** Resume a transfer a crash interrupted. */
-export const resumeTransfer = async (xid: string): Promise<void> => {
-  const id = await withGuard((force) => api.xferResume(xid, force));
-  if (id !== undefined) track(id, 'Finishing an interrupted transfer', undefined, []);
 };
 
 export const buildJobs = (): HTMLElement => {

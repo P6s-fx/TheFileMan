@@ -277,6 +277,12 @@ fn head_hash(p: &Path) -> u32 {
     crc32fast::hash(&buf[..n])
 }
 
+/// The file system's own ID of `p` (the same for hard links to one file).
+pub fn file_identity(p: &Path) -> Option<FileId> {
+    let md = std::fs::metadata(p).ok()?;
+    file_id(p, &md)
+}
+
 /// Who is at `p` now.
 pub fn identify(p: &Path) -> Option<Entry> {
     let md = std::fs::metadata(p).ok()?;

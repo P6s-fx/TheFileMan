@@ -23,6 +23,9 @@ pub enum Kind {
     /// A file rewritten in place (a ZIP changed inside P6). Items are
     /// (the file, its previous version kept in `kept_dir()`); undo and redo swap them.
     Swap,
+    /// Several changes made as one (a sync, a rules run): `parts` holds them in
+    /// the order they happened; undo runs them backwards.
+    Batch,
 }
 
 /// Where earlier versions for `Kind::Swap` are kept until their entry leaves History.
@@ -51,6 +54,30 @@ pub struct Op {
     /// When the last undo or redo of this entry happened (for finding recycled items).
     #[serde(default)]
     pub touched: i64,
+    /// `Kind::Batch` only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Op>,
+}
+
+/// One step of a batch, for `record_batch`.
+pub fn part(kind: Kind, items: Vec<(String, String)>, replaced: Vec<String>) -> Op {
+    Op { id: String::new(), at: 0, kind, label: String::new(), items, replaced, undone: false, closed: false, touched: 0, parts: vec![] }
+}
+
+/// Record several changes as one History entry. Empty parts are dropped.
+pub fn record_batch(label: String, parts: Vec<Op>) {
+    let mut parts: Vec<Op> = parts.into_iter().filter(|p| !p.items.is_empty()).collect();
+    match parts.len() {
+        0 => {}
+        1 => {
+            let p = parts.remove(0);
+            record(p.kind, label, p.items, p.replaced);
+        }
+        _ => {
+            let items = parts.iter().flat_map(|p| p.items.clone()).collect();
+            record_op(Kind::Batch, label, items, vec![], parts);
+        }
+    }
 }
 
 /// One History row: the entry plus what can be done with it now.
@@ -98,6 +125,10 @@ fn now_ms() -> i64 {
 
 /// Record a change that just happened. Recording never fails the change itself.
 pub fn record(kind: Kind, label: String, items: Vec<(String, String)>, replaced: Vec<String>) {
+    record_op(kind, label, items, replaced, vec![]);
+}
+
+fn record_op(kind: Kind, label: String, items: Vec<(String, String)>, replaced: Vec<String>, parts: Vec<Op>) {
     if items.is_empty() {
         return;
     }
@@ -108,7 +139,7 @@ pub fn record(kind: Kind, label: String, items: Vec<(String, String)>, replaced:
     for o in ops.iter_mut().filter(|o| o.undone) {
         o.closed = true;
     }
-    ops.push(Op { id: format!("{at}-{}", ops.len()), at, kind, label, items, replaced, undone: false, closed: false, touched: at });
+    ops.push(Op { id: format!("{at}-{}", ops.len()), at, kind, label, items, replaced, undone: false, closed: false, touched: at, parts });
     if ops.len() > KEEP {
         let cut = ops.len() - KEEP;
         for old in ops.drain(..cut) {
@@ -120,6 +151,7 @@ pub fn record(kind: Kind, label: String, items: Vec<(String, String)>, replaced:
 
 /// An entry left History: drop the earlier versions only it was keeping.
 fn forget(op: &Op) {
+    op.parts.iter().for_each(forget);
     if op.kind == Kind::Swap {
         for (_, kept) in &op.items {
             if Path::new(kept).starts_with(kept_dir()) {
@@ -151,6 +183,11 @@ fn exists(p: &str) -> bool {
     fs::symlink_metadata(p).is_ok()
 }
 
+/// Move `from` to exactly `to` (also across volumes); `to` must be free.
+pub fn move_to(from: &str, to: &str) -> Result<(), String> {
+    put(from, to)
+}
+
 /// Move `from` to `to` (both full paths), across volumes if needed. `to` must be free.
 fn put(from: &str, to: &str) -> Result<(), String> {
     let t = Path::new(to);
@@ -175,7 +212,8 @@ fn put(from: &str, to: &str) -> Result<(), String> {
     }
 }
 
-fn copy(from: &str, to: &str) -> Result<(), String> {
+/// Copy `from` to exactly `to` (a file or a whole folder) with the transfer engine.
+pub fn copy_to(from: &str, to: &str) -> Result<(), String> {
     let t = Path::new(to);
     let dir = fsops::to_string(t.parent().ok_or("Bad path")?);
     if exists(to) {
@@ -241,6 +279,21 @@ fn apply(op: &Op, forward: bool) -> Result<Report, String> {
     let mut rep = Report { label: op.label.clone(), ..Default::default() };
     let since = op.touched.max(op.at);
     match (op.kind, forward) {
+        (Kind::Batch, _) => {
+            let order: Vec<&Op> = if forward { op.parts.iter().collect() } else { op.parts.iter().rev().collect() };
+            for p in order {
+                // Each part finds what it recycled from the batch's own times.
+                let p = Op { at: op.at, touched: op.touched, label: op.label.clone(), ..p.clone() };
+                match apply(&p, forward) {
+                    Ok(r) => {
+                        rep.done += r.done;
+                        rep.skipped.extend(r.skipped);
+                        rep.paths.extend(r.paths);
+                    }
+                    Err(e) => rep.skipped.push(e),
+                }
+            }
+        }
         (Kind::Rename, _) => {
             // Renames stay in one folder: check all, then rename as one batch (swaps handled).
             let mut batch = Vec::new();
@@ -316,7 +369,7 @@ fn apply(op: &Op, forward: bool) -> Result<Report, String> {
         (Kind::Copy, true) => {
             recycle(&op.replaced.iter().filter(|p| exists(p)).cloned().collect::<Vec<_>>())?;
             for (from, to) in &op.items {
-                match copy(from, to) {
+                match copy_to(from, to) {
                     Ok(()) => {
                         rep.done += 1;
                         rep.paths.push(to.clone());
@@ -420,11 +473,11 @@ pub fn count(n: usize, one: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// All tests share one journal file: run them one at a time.
-    static SERIAL: Mutex<()> = Mutex::new(());
+    pub static SERIAL: Mutex<()> = Mutex::new(());
 
     fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("p6-undo-{tag}-{}", now_ms()));
@@ -440,7 +493,7 @@ mod tests {
         load().pop().unwrap()
     }
 
-    fn drop_newest() {
+    pub fn drop_newest() {
         let _g = LOCK.lock();
         let mut ops = load();
         ops.pop();
@@ -530,8 +583,18 @@ mod tests {
 
     #[test]
     fn redo_order_follows_undos_and_ends_after_a_new_change() {
-        let mk =
-            |n: usize| Op { id: n.to_string(), at: n as i64, kind: Kind::Rename, label: String::new(), items: vec![], replaced: vec![], undone: false, closed: false, touched: 0 };
+        let mk = |n: usize| Op {
+            id: n.to_string(),
+            at: n as i64,
+            kind: Kind::Rename,
+            label: String::new(),
+            items: vec![],
+            replaced: vec![],
+            undone: false,
+            closed: false,
+            touched: 0,
+            parts: vec![],
+        };
         let mut ops = vec![mk(0), mk(1), mk(2)];
         assert_eq!(redo_index(&ops), None);
         ops[2].undone = true;

@@ -170,7 +170,7 @@ export const buildTerminal = (host: HTMLElement, currentDir: () => string): void
     const theme = xtermTheme();
     for (const t of tabs.values()) t.term.options.theme = theme;
   });
-  ui.openTerminal = (dir) => void openTerminal(dir);
+  ui.openTerminal = (dir, run) => void openTerminal(dir, undefined, run);
   // Shells do not survive a restart: never come back to an open, empty panel.
   if (settings.get().terminalOpen) showPanel(false);
 };

@@ -71,6 +71,16 @@ const GROUPS: [string, [string, string][]][] = [
     ],
   ],
   [
+    'Tools and Git',
+    [
+      ['Ctrl+Shift+P, then type', 'Disk usage, Find duplicates, Sync folders, Rules organiser (also "Tools…" in the right-click menu)'],
+      ['Enter / Backspace / Delete', 'In Disk usage: go into a folder / up / Recycle Bin (Ctrl+Enter shows the item in P6)'],
+      ['Git: … in the palette', 'Commit, Pull, Push, Fetch, Compare with the last commit (the branch in the status bar opens the same menu)'],
+      ['@name, %VAR%, ~, >command', 'In the address bar: a folder alias, environment variables, your home folder, run a command here'],
+      ['Settings → Shortcuts', 'Give any command your own keys; they come before the built-in ones'],
+    ],
+  ],
+  [
     'Panels',
     [
       ['Alt+1 / Alt+2 / Alt+3', 'Index / Search / Chat'],

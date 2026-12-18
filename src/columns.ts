@@ -5,6 +5,7 @@ import { formatDate, formatSize, parentOf } from './dom';
 import { tagLabel, tagsOf } from './tagstate';
 import { folderSize, metaOf } from './meta';
 import { typeLabel } from './icons';
+import { GIT_WORDS, gitMark } from './gitmark';
 import type { ColKey, GroupKey, SortRule } from './store';
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -76,11 +77,12 @@ export const COLS: Record<ColKey, ColDef> = {
   camera: { label: 'Camera', w: 150, prio: 5, meta: true, text: (e) => metaOf(e)?.camera ?? '', val: (e) => metaOf(e)?.camera },
   tags: { label: 'Tags', w: 120, prio: 5, text: (e) => tagLabel(tagsOf(e.path)), val: (e) => tagsOf(e.path) || undefined },
   // The cell is drawn right-to-left so a long path keeps its end in view; the mark keeps the text itself left-to-right.
+  git: { label: 'Git', w: 88, prio: 3, text: (e) => GIT_WORDS[gitMark(e.path)] ?? '', val: (e) => gitMark(e.path) || undefined },
   folder: { label: 'Folder', w: 240, prio: 4, text: (e) => '\u200e' + (parentOf(e.path) ?? '') + '\u200e', val: (e) => parentOf(e.path) ?? undefined },
 };
 
 /** Every column but Name, in menu order. */
-export const COL_ORDER: ColKey[] = ['modified', 'type', 'size', 'created', 'folder', 'tags', 'dims', 'duration', 'taken', 'author', 'title', 'album', 'camera'];
+export const COL_ORDER: ColKey[] = ['modified', 'type', 'size', 'created', 'folder', 'tags', 'dims', 'duration', 'taken', 'author', 'title', 'album', 'camera', 'git'];
 
 /**
  * The chosen columns to show in `width` px. In a narrow pane Type, then Date

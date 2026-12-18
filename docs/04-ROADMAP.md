@@ -462,6 +462,18 @@ Why: copying and moving are one blocking call today. There is no progress, no pa
 
 **Exit criteria:** every tool keyboard-usable; duplicate clean-up and sync fully undoable.
 
+**Status (done, 2026-12-18):**
+- Done: Git (`git.rs`): a Git column (Modified, Added, Untracked, Ignored, Conflict…), the branch with ↑/↓ and the number of changes in the status bar, Commit (tick the files), Pull (fast-forward only), Push, Fetch and "Compare with the last commit" from the palette, the status-bar menu and the right-click menu. Git runs with fixed arguments, never prompts, and has time limits (15 s local, 3 min network).
+- Done: Disk usage (`du.rs`, lazy `diskuse.ts`): a squarified map plus a sorted list for any folder or drive; Enter/→ goes in, Backspace/← up, Delete recycles. Duplicates (`dupes.rs`, lazy `dupesui.ts`): size → first 64 KB → full SHA-256, hard links skipped, keep newest / oldest / shortest path, one copy per group always stays.
+- Done: Folder compare and sync (`sync.rs`, lazy `syncui.ts`): left → right, right → left or both ways, optional mirror and content check; the plan is shown and can be edited before it runs.
+- Done: Rules organiser (`rules.rs`, lazy `rulesui.ts`): a search (`ext:`, `size:`, the new `age:>30d`, `tag:` …) → move / rename / recycle with `{name} {ext} {date} {year} {month} {n} {parent}`, preview first.
+- Done: Sync, duplicate clean-up and rules each record **one** undo step (`undo::Kind::Batch`), so one Ctrl+Z puts everything back, including folders they created.
+- Done: Settings → Shortcuts (give any command your own keys; clashes ask first), a search box over all settings, Settings → Custom actions (`launch.rs`: run a program on the selection from the right-click menu, palette or a toolbar button), folder aliases.
+- Done: Address bar: `@alias` (built in: @home, @desktop, @documents, @downloads, @temp), `%VAR%`, `$VAR`, `~`, and `>command` runs in the terminal in the open folder.
+- **Exit criteria, measured** (dev build, sandbox folders): every tool is driven by keyboard only (lists, Enter, Delete, Shift+F10, Esc). Duplicate clean-up, a mirror sync (2 copied, 1 recycled) and a 5-change rule run were each undone in one Ctrl+Z, byte for byte. Disk usage counted 10,170 files (1.9 GB) and stays responsive. Working a repo (status, commit, push, compare) needed nothing but an editor.
+- Note: the main JS bundle is 99.2 KB of 100 KB; Phase 16 starts by splitting `list.ts`.
+- **Phase 15 complete (v0.15.0).**
+
 ## Phase 16: Remote and devices (target v0.16.0)
 **Deliverables**
 - **SFTP** (agent/key, known_hosts check, password never stored), **FTP** and **WebDAV** as tabs.

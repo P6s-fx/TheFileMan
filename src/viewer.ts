@@ -5,7 +5,7 @@ import { api, errText, type Entry } from './api';
 import { openEntry, openWith, reveal } from './actions';
 import { archiveOf, insideArchive } from './archives';
 import { toast } from './dialogs';
-import { extractArchive } from './jobs';
+import { extractArchive } from './arcjobs';
 import { baseName, formatSize, h, on } from './dom';
 import { fileKind, icon } from './icons';
 import { viewKind } from './filetypes';

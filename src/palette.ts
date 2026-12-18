@@ -7,6 +7,8 @@ import { baseName, h, on, parentOf } from './dom';
 import { dropRecent, recentFiles } from './recent';
 
 export interface Cmd {
+  /** Stable id for your own keys (A14.6); the label when it never changes. */
+  id?: string;
   label: string;
   keys?: string;
   run: () => void;

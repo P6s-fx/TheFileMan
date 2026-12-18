@@ -17,6 +17,7 @@ import { TAG_COLORS, tagNames, tagTick, tagsCount } from './tagstate';
 import { confirmDialog, toast } from './dialogs';
 import { errText } from './api';
 import { indexStatus } from './indexstate';
+import { actionsSection, aliasesRow, shortcutsSection } from './settings15';
 
 const row = (label: string, hint: string, control: Node): HTMLElement =>
   h('div', { class: 'set-row' }, h('div', { class: 'set-text' }, h('div', { class: 'set-label', text: label }), hint ? h('div', { class: 'set-hint', text: hint }) : null), h('div', { class: 'set-control' }, control));
@@ -340,6 +341,7 @@ export const openSettings = (section?: string): void => {
         row('Open archives as folders', 'Double-clicking a ZIP, 7z, RAR, TAR, ISO or comic book shows what is inside, like a folder. Off: archives open the way other files do.', toggle('archivesAsFolders')),
         row('Ctrl+Space', 'Peek shows the focused file in a quick preview, like PowerToys Peek (Space does the same). Ctrl+Click still adds or removes items.', segmented('ctrlSpace', [['peek', 'Peek'], ['select', 'Add / remove item']])),
         row('Remember recent files', 'Files you open from P6, for Ctrl+P. Kept only on this computer.', h('div', { class: 'set-inline' }, toggle('recentFiles', () => settings.get().recentFiles || clearRecent()), clearRecentBtn())),
+        aliasesRow(),
       ),
     ],
     [
@@ -364,6 +366,8 @@ export const openSettings = (section?: string): void => {
       ),
     ],
     ['Tags', tagSettings()],
+    ['Shortcuts', shortcutsSection()],
+    ['Custom actions', actionsSection()],
     ['Terminal', h('div', {}, row('Default shell', 'Used by the + button, Ctrl+` and "Open in Terminal". The ⌄ button opens any other shell.', shellPicker()))],
     ['AI', buildAiSettings()],
     ['Integrations', integrations()],
@@ -383,18 +387,45 @@ export const openSettings = (section?: string): void => {
     ],
   ];
 
-  const nav = h('div', { class: 'set-nav', role: 'tablist' });
+  const tabs = h('div', { class: 'set-tabs', role: 'tablist' });
+  // Settings search (A14.7): every section's rows whose text matches.
+  const find = h('input', { class: 'ai-input set-find', type: 'search', placeholder: 'Search settings', 'aria-label': 'Search settings', spellcheck: 'false' }) as HTMLInputElement;
+  const nav = h('div', { class: 'set-nav' }, find, tabs);
   const content = h('div', { class: 'set-content' });
+  const reset = h('button', { class: 'btn', text: 'Reset appearance' });
+  let current = 0;
   const show = (i: number): void => {
-    [...nav.children].forEach((b, j) => b.classList.toggle('on', i === j));
+    current = i;
+    find.value = '';
+    sections.forEach(([, el]) => el.querySelectorAll<HTMLElement>('.set-row').forEach((r) => (r.hidden = false)));
+    [...tabs.children].forEach((b, j) => b.classList.toggle('on', i === j));
     content.replaceChildren(h('h2', { text: sections[i][0] }), sections[i][1]);
+    // Only Appearance owns this button: elsewhere it would reset a page you aren't looking at.
+    reset.hidden = sections[i][0] !== 'Appearance';
   };
+  const search = (): void => {
+    const q = find.value.trim().toLowerCase();
+    if (!q) return show(current);
+    [...tabs.children].forEach((b) => b.classList.remove('on'));
+    const parts: HTMLElement[] = [];
+    for (const [name, el] of sections) {
+      const rows = [...el.querySelectorAll<HTMLElement>('.set-row')];
+      let any = false;
+      for (const r of rows) {
+        r.hidden = !(r.textContent ?? '').toLowerCase().includes(q);
+        any ||= !r.hidden;
+      }
+      // A section without rows (Shortcuts, Custom actions…) matches by its name.
+      if (any || (!rows.length && name.toLowerCase().includes(q))) parts.push(h('h2', { text: name }), el);
+    }
+    content.replaceChildren(...(parts.length ? parts : [h('p', { class: 'set-hint', text: 'No setting matches.' })]));
+  };
+  on(find, 'input', search);
   sections.forEach(([name], i) => {
     const b = h('button', { role: 'tab', text: name });
     on(b, 'click', () => show(i));
-    nav.append(b);
+    tabs.append(b);
   });
-  const reset = h('button', { class: 'btn', text: 'Reset appearance' });
   on(reset, 'click', () => {
     const d = DEFAULT_SETTINGS;
     updateSettings({ theme: d.theme, darkShade: d.darkShade, corners: d.corners, iconStyle: d.iconStyle, accent: d.accent, selection: d.selection, density: d.density, fontSize: d.fontSize });
