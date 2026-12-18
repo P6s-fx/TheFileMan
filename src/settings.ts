@@ -12,6 +12,11 @@ import { listShells } from './terminal';
 import { buildAiSettings } from './aisettings';
 import { buildUpdatesSettings } from './updates';
 import type { OpenHow } from './filetypes';
+import { save as saveDialog } from '@tauri-apps/plugin-dialog';
+import { TAG_COLORS, tagNames, tagTick, tagsCount } from './tagstate';
+import { confirmDialog, toast } from './dialogs';
+import { errText } from './api';
+import { indexStatus } from './indexstate';
 
 const row = (label: string, hint: string, control: Node): HTMLElement =>
   h('div', { class: 'set-row' }, h('div', { class: 'set-text' }, h('div', { class: 'set-label', text: label }), hint ? h('div', { class: 'set-hint', text: hint }) : null), h('div', { class: 'set-control' }, control));
@@ -205,6 +210,100 @@ const noticesButton = (): HTMLElement => {
   return b;
 };
 
+/** Tags (A12.3): names, how many items carry each, remove one everywhere, export. */
+const tagSettings = (): HTMLElement => {
+  const host = h('div', { class: 'tag-set' });
+  const paint = (): void => {
+    const counts = tagsCount();
+    host.replaceChildren(
+      h('p', { class: 'set-hint', text: 'Tags are kept in P6\'s own data, never written into your files. They follow items renamed or moved, in P6 or in another program. Ctrl+G tags the selection.' }),
+      ...TAG_COLORS.map((c, i) => {
+        const name = h('input', { class: 'ai-input', value: tagNames[i], spellcheck: 'false', maxlength: '40', 'aria-label': `Name of the ${c} tag` });
+        on(name, 'change', () => {
+          const names = [...tagNames];
+          names[i] = name.value;
+          void api.tagsNamesSet(names).catch((e) => toast(errText(e), 'error'));
+        });
+        const clearBtn = h('button', { class: 'btn', text: 'Remove from all', disabled: !counts[i] });
+        on(clearBtn, 'click', async () => {
+          const n = counts[i];
+          if (!(await confirmDialog('Remove tag', `Remove the tag "${tagNames[i]}" from ${n === 1 ? '1 item' : `${n} items`}? The files themselves are not touched.`, 'Remove', true))) return;
+          void api.tagsClear(i).catch((e) => toast(errText(e), 'error'));
+        });
+        const dot = h('span', { class: 'tag-dot big' });
+        dot.style.background = `var(--tag-${c})`;
+        return h('div', { class: 'set-row tag-row' }, dot, name, h('span', { class: 'set-hint', text: counts[i] === 1 ? '1 item' : `${counts[i]} items` }), clearBtn);
+      }),
+    );
+    const exp = h('button', { class: 'btn', text: 'Export tags as JSON…' });
+    on(exp, 'click', async () => {
+      const path = await saveDialog({ defaultPath: 'p6-tags.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
+      if (!path) return;
+      try {
+        await api.tagsExport(path);
+        toast('Tags exported', 'ok');
+      } catch (e) {
+        toast(errText(e), 'error');
+      }
+    });
+    host.append(h('div', { class: 'set-inline' }, exp));
+  };
+  paint();
+  tagTick.sub(() => {
+    // Don't repaint under the user's typing.
+    if (!host.contains(document.activeElement) || (document.activeElement as HTMLElement).tagName !== 'INPUT') paint();
+  });
+  return host;
+};
+
+/** OCR (A12.6) and meaning search (A12.7), both off by default. */
+const indexingSettings = (): HTMLElement => {
+  const host = h('div');
+  const ocr = h('input', { type: 'checkbox', class: 'switch', role: 'switch', 'aria-label': 'Read text in pictures and scanned PDFs' });
+  const sem = h('input', { type: 'checkbox', class: 'switch', role: 'switch', 'aria-label': 'Search by meaning' });
+  const ocrNote = h('div', { class: 'set-hint' });
+  const semNote = h('div', { class: 'set-hint' });
+  const remove = h('button', { class: 'btn', text: 'Remove the model' });
+  const apply = (): void => void api.indexFeaturesSet(ocr.checked, sem.checked).catch((e) => toast(errText(e), 'error'));
+  on(ocr, 'change', apply);
+  on(sem, 'change', apply);
+  on(remove, 'click', () => void api.semanticRemove().catch((e) => toast(errText(e), 'error')));
+  const paint = (): void => {
+    const st = indexStatus.get();
+    if (!st) return;
+    ocr.checked = st.ocr;
+    ocr.disabled = !st.ocr_available;
+    ocrNote.textContent = !st.ocr_available
+      ? navigator.userAgent.includes('Windows')
+        ? 'Windows OCR is not available: add an OCR language in Windows Settings → Time & language → Language.'
+        : 'Install tesseract (and poppler-utils for PDFs) to use this.'
+      : st.ocr && st.ocr_pending
+        ? `Reading text in ${st.ocr_pending} picture${st.ocr_pending === 1 ? '' : 's'} and scanned PDFs…`
+        : '';
+    const s = st.semantic;
+    sem.checked = s.enabled;
+    remove.hidden = !s.model;
+    semNote.textContent =
+      s.downloading !== null
+        ? `Downloading the model… ${Math.round(s.downloading * 100)}%`
+        : s.error
+          ? s.error
+          : s.enabled && s.model
+            ? `${s.docs.toLocaleString()} document${s.docs === 1 ? '' : 's'} ready for meaning search.`
+            : '';
+  };
+  host.append(
+    row('Read text in pictures and scanned PDFs', "OCR on this computer (Windows' own OCR; tesseract on Linux). Runs slowly in the background, after normal indexing. Off: nothing is read from pictures.", ocr),
+    h('div', { class: 'set-status' }, ocrNote),
+    row('Search by meaning', 'Finds documents about what you typed even when they use other words. The first time, P6 downloads a 30 MB open model (potion-base-8M, MIT licence) and checks it; it then runs on this computer and no text leaves it.', sem),
+    h('div', { class: 'set-status' }, semNote, remove),
+    h('p', { class: 'set-hint', text: 'Indexed folders, exclusions, sensitive files and private folders are managed in the Index tab of the right panel.' }),
+  );
+  paint();
+  indexStatus.sub(paint);
+  return host;
+};
+
 let open = false;
 
 export const openSettings = (section?: string): void => {
@@ -263,11 +362,12 @@ export const openSettings = (section?: string): void => {
         openRules(),
       ),
     ],
+    ['Tags', tagSettings()],
     ['Terminal', h('div', {}, row('Default shell', 'Used by the + button, Ctrl+` and "Open in Terminal". The ⌄ button opens any other shell.', shellPicker()))],
     ['AI', buildAiSettings()],
     ['Integrations', integrations()],
     ['Software updates', buildUpdatesSettings()],
-    ['Indexing', h('div', { class: 'set-soon', text: 'Indexed folders, exclusions, sensitive files and private folders are managed in the Index tab of the right panel.' })],
+    ['Indexing', indexingSettings()],
     [
       'About',
       h(

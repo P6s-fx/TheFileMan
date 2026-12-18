@@ -4,6 +4,24 @@ Notable changes to P6 File Manager. Versions follow [Semantic Versioning](https:
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-18
+
+Phase 13: search nobody else has.
+
+### Added
+- **Search language** in the search box, smart folders and the AI's file search: every word must match; `OR` (or `|`) for either; `-word` or `NOT word` to exclude; filters `ext:pdf,docx`, `*.png`, `type:image|video|audio|document|archive|code|folder|file`, `size:>5MB`, `size:<100KB`, `size:1MB..10MB`, `size:empty`, `modified:today|yesterday|thisweek|lastweek|thismonth|lastmonth|thisyear|lastyear`, `modified:2025-03`, `modified:>2026-01-15` (`date:` works too) and `tag:name`. Filters now also apply to matches inside documents.
+- **Plain-English filters**: "PDFs from last month over 5 MB", "photos from 2025", "videos bigger than 1 GB" are understood on this computer (no AI). The search shows "Interpreted as …" and offers "Search the words instead".
+- **Tags**: 8 colours, each with a name you can change. Ctrl+G (or "Tags…" in the right-click menu) tags many items at once; keys 1–8 tick a tag. Tagged items show coloured dots; a Tags column is available; the tree lists your tags under TAGS. Tags are kept in P6's own data, never in the files, and follow items renamed or moved, in P6 or in another program. Settings → Tags renames, removes and exports them (JSON).
+- **Smart folders**: "Save as smart folder" in the search panel keeps any search (words, filters, tags) as a folder in the tree, with a Folder column. It updates as the index and tags change. Edit or delete it from its right-click menu; "New smart folder…" is in the palette.
+- **Faster start after changes** (Windows, NTFS): P6 reads the drive's change journal and updates only what changed while it was closed. No admin rights needed. Drives without a change journal keep the old rule.
+- **Text in pictures and scanned PDFs** (Settings → Indexing, off by default): read with Windows' own OCR (tesseract on Linux) in the background, then searchable like any document.
+- **Search by meaning** (Settings → Indexing, off by default): finds documents about what you typed even when they use other words. Downloads a 30 MB open model once (checked by SHA-256), then runs on this computer only. Results appear as "Related documents".
+
+### Fixed
+- The Index tab showed no indexed folders after a restart until something changed.
+- After updating P6, the status bar could still offer the version you had just installed.
+- The Folder column keeps the end of a long path in view.
+
 ## [0.12.0] - 2026-12-18
 
 Phase 12: views people expect.

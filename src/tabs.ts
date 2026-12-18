@@ -36,6 +36,8 @@ let active: Tab | null = null;
 let strip: HTMLElement;
 let addBtn: HTMLElement;
 let fallbackDir = '';
+/** The folder P6 falls back to (home). */
+export const homeFolder = (): string => fallbackDir;
 
 // Only the main window restores its tabs next time; extra windows are temporary (B8).
 const isMain = win.label === 'main';

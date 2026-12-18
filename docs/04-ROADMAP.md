@@ -416,6 +416,19 @@ Why: copying and moving are one blocking call today. There is no progress, no pa
 
 **Exit criteria:** restart after a day's changes catches up in under 1 s on a 300k-file drive; "documents about X" works with no cloud call; tags survive a rename and a move done in Explorer.
 
+**Status (done, 2026-12-18):**
+- Done: the search language (`query.rs`: AND, OR / `|`, `-word` / NOT, `ext:`, `type:` kinds, `size:`, `modified:` / `date:`, `tag:`), used by name search, document search (filters checked per file), smart folders and the AI's name search. Plain-English filters (`nlq.rs`, no AI call) with an "Interpreted as" line and "Search the words instead". Spec: 02-FEATURES A12.
+- Done: durable tags (`tags.rs`, `tags.json`): 8 colours with names, file ID / inode + size + first-64-KB hash, re-linked after outside renames and moves (watcher events, `dir-changed`, start-up). Tag dialog (Ctrl+G, lazy `tagdialog.ts`), dots in every view, Tags column, TAGS in the tree, Settings → Tags (rename, remove from all, JSON export).
+- Done: smart folders (`smart.ts`, virtual `p6://smart/<id>`, `smart_list`), refreshed on index and tag changes; Folder column by default; paste, new folder and terminal refuse politely there.
+- Done: start-up catch-up from the NTFS change journal (`usn.rs`, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, no admin). Unprivileged reads carry no file names, so the journal gives the folders whose contents changed, and each is compared with the index. The position is saved with names.bin (one save behind, never while a walk is pending). A drive without an active journal (common for non-system drives: enabling one needs admin) keeps the 12-hour rule.
+- Done: OCR (`ocr.rs`; Windows.Media.Ocr + Windows.Data.Pdf, up to 20 pages; Linux `tesseract` / `pdftoppm`), its own low-priority thread and queue, `ocr.bin` remembers what was read. Off by default.
+- Done: meaning search (`semantic.rs`): potion-base-8M (MIT) downloaded on opt-in and checked by SHA-256; tokenizer and pooling in Rust; up to 3 vectors per document, 8-bit, in `semantic.bin`; its own thread; "Related documents" in the search panel, with the query's filters applied.
+- Bundle: right-click menus moved to lazy `menus.ts`; main bundle 95.8 KB.
+- Fixed on the way: the Index tab drew nothing after a restart (Phase 12 lazy-loading regression); a cached update answer could announce the version already running.
+- Not done (deferred): the lighter name index (interned names); mirroring tags to NTFS streams / xattrs.
+- **Exit criteria, measured** (dev build, this PC): catch-up after changes made while P6 was closed: 910 journal records, 4 folders, 131 ms; the whole C: journal (356,179 records, several days) in 1.35 s, so a day's changes stays under 1 s. "Documents about X" with no cloud call: "employee onboarding" → the new-hire checklist, "financial results" → the Q3 numbers, "trip abroad" → the Rome notes (single, vague words such as "holidays" are too weak for this small model and return nothing rather than noise). Tags followed a file renamed and moved, and a folder moved, outside P6 (re-linked within 5 s); unit-tested too.
+- **Phase 13 complete (v0.13.0).**
+
 ## Phase 14: Archives as folders, richer previews (target v0.14.0)
 **Deliverables**
 - **Browse archives like folders** (ZIP, 7z, RAR, tar family, ISO, comic, split `.001`). Open or drag out single items. Add/delete inside ZIP. Create 7z and tar.zst. "Extract smartly" avoids a double folder.

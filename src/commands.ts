@@ -60,11 +60,12 @@ export interface Ctx {
   folderSizes: () => void;
   shelfAdd: () => void;
   shelfToggle: () => void;
+  tagSel: () => void;
 }
 
 /** Everything the palette can run: built when it opens, so labels reflect the current state. */
 export const commandList = (c: Ctx): Cmd[] => {
-  const { batchRename, palette, editCrumbs, rp, isWindows, openTerminal, toggleTerminal, openSettings, organiser, showShortcuts, sortingHistory, VIEWS, setView, SORTS, sortBy, reverseSort, groupBy, activeList, folderSizes, shelfAdd, shelfToggle } = c;
+  const { batchRename, palette, editCrumbs, rp, isWindows, openTerminal, toggleTerminal, openSettings, organiser, showShortcuts, sortingHistory, VIEWS, setView, SORTS, sortBy, reverseSort, groupBy, activeList, folderSizes, shelfAdd, shelfToggle, tagSel } = c;
   const dir = cwd.get();
   const sel = selectedEntries();
   const one = sel.length === 1 ? sel[0] : null;
@@ -107,6 +108,14 @@ export const commandList = (c: Ctx): Cmd[] => {
     indexMenuItem(one?.is_dir ? one.path : dir),
     { label: 'Properties (folder size)', keys: 'Alt+Enter', run: () => void properties(one?.path ?? dir) },
     { label: isWindows() ? 'Show in Explorer' : 'Show in system file manager', run: () => void reveal(one?.path ?? dir) },
+    { label: 'Tags… (tag the selection)', keys: 'Ctrl+G', run: tagSel },
+    {
+      label: 'New smart folder (saved search)…',
+      run: () => void import('./tagdialog').then(async (m) => {
+        const p = await m.smartDialog('', null);
+        if (p) void import('./actions').then((a) => a.navigate(p));
+      }),
+    },
     { label: 'Pin or unpin folder', keys: 'Ctrl+D', run: () => togglePin(one?.is_dir ? one.path : dir) },
     { label: 'Show or hide the terminal', keys: 'Ctrl+`', run: () => toggleTerminal(dir) },
     { label: 'Open in Terminal', run: () => terminalHere(dir) },

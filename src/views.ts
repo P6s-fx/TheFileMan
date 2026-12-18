@@ -34,7 +34,13 @@ export const defaultView = (): ViewState => {
 const same = (a: ViewState, b: ViewState): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 /** The view a folder is shown with. */
-export const viewFor = (path: string): ViewState => (settings.get().rememberViews && store().get(norm(path))) || defaultView();
+export const viewFor = (path: string): ViewState => (settings.get().rememberViews && store().get(norm(path))) || (path.startsWith('p6://') ? smartDefault() : defaultView());
+
+/** Smart folders list items from many folders: show where each one is. */
+const smartDefault = (): ViewState => {
+  const d = defaultView();
+  return d.cols.includes('folder') ? d : { ...d, cols: ['folder', ...d.cols] };
+};
 
 /** True when the folder has a view of its own. */
 export const hasOwnView = (path: string): boolean => settings.get().rememberViews && store().has(norm(path));

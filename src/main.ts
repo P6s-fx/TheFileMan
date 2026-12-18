@@ -3,7 +3,6 @@ import { listen } from '@tauri-apps/api/event';
 import './styles.css';
 import { api, errText, type Entry } from './api';
 import {
-  copyNames,
   checkOsClip,
   copyPaths,
   copySel,
@@ -14,42 +13,38 @@ import {
   moveOrCopy,
   navigate,
   newFolder,
-  newTextFile,
-  openEntry,
-  openInDefaultApp,
-  openWith,
   paste,
   properties,
   refresh,
-  reveal,
   selectAll,
   selectedEntries,
-  terminalHere,
   ui,
   undoLast,
   undoRedo,
-  showHistory,
 } from './actions';
 import { toast } from './dialogs';
 import { clear, formatSize, h, on, samePath, sep } from './dom';
 import { icon } from './icons';
 import { isDraggingOut, listFolderAt, listOf, onListContext, viewEntries } from './list';
-import { buildPanes, comparePanes, isDual, openSecond, toggleDual, toOtherPane } from './dual';
-import { buildJobs, compressPaths, extractArchive, extractTo, isArchive, resumeTransfer } from './jobs';
-import { closeMenu, openMenu, type MenuItem } from './menu';
+import { buildPanes, comparePanes, openSecond, toggleDual, toOtherPane } from './dual';
+import { buildJobs, resumeTransfer } from './jobs';
+import { closeMenu, openMenu } from './menu';
 import { buildRightPanel } from './rightpanel';
-import { indexMenuItem, indexProgress, indexStatus, watchIndex } from './indexstate';
-import { activePane, clipboard, cwd, entries, history, osClip, panes, selection, settings, updateSettings, viewState, type ColKey, type GroupKey, type PaneId, type ViewMode } from './store';
+import { indexProgress, indexStatus, watchIndex } from './indexstate';
+import { activePane, clipboard, cwd, entries, history, panes, selection, settings, updateSettings, viewState, type ColKey, type GroupKey, type PaneId, type ViewMode } from './store';
 import { hasOwnView, initViews, makeDefaultView, resetFolderView, setViewState } from './views';
 import { GROUPS } from './columns';
 import { countFolderSizes, dropFolderSizes, initFolderSizes } from './meta';
 import { addToShelf, shelf } from './shelfstate';
 import { onDragDrop, win } from './win';
 import { buildTitlebar } from './window';
-import { editorItems, loadEditors, openInEditor, preferredEditor } from './editors';
-import { buildTabs, closeTab, cycleTab, initTabs, newTab, reopenClosedTab, tabByNumber } from './tabs';
+import { loadEditors, openInEditor, preferredEditor } from './editors';
+import { buildTabs, closeTab, cycleTab, homeFolder, initTabs, newTab, reopenClosedTab, tabByNumber } from './tabs';
+import { isSmart, smartOf } from './smart';
+import type { MenuCtx } from './menus';
+import { initTags, tagTick } from './tagstate';
 import { initTheme } from './theme';
-import { buildTree, onTreeContext, pinItems, refreshTreeNode, togglePin } from './tree';
+import { buildTree, onTreeContext, refreshTreeNode, togglePin } from './tree';
 
 let isWindows = true;
 let viewerHost: HTMLElement;
@@ -65,8 +60,10 @@ let rp: ReturnType<typeof buildRightPanel>;
 let termHost: HTMLElement;
 let termMod: Promise<typeof import('./terminal')> | null = null;
 const term = (): Promise<typeof import('./terminal')> =>
-  (termMod ??= import('./terminal').then((m) => (m.buildTerminal(termHost, () => cwd.get()), m)));
-const toggleTerminal = (dir: string): void => void term().then((m) => m.toggleTerminal(dir));
+  (termMod ??= import('./terminal').then((m) => (m.buildTerminal(termHost, () => termDir(cwd.get())), m)));
+// A smart folder isn't a place a shell can start in: use the home folder then.
+const termDir = (dir: string): string => (isSmart(dir) ? homeFolder() : dir);
+const toggleTerminal = (dir: string): void => void term().then((m) => m.toggleTerminal(termDir(dir)));
 const openTerminal = (dir: string, shell?: string, run?: string): Promise<void> => term().then((m) => m.openTerminal(dir, shell, run));
 const openSettings = (section?: string): void => void import('./settings').then((m) => m.openSettings(section));
 const organiser = () => import('./organise');
@@ -100,6 +97,11 @@ const buildCrumbs = (): HTMLElement => {
     clear(segs);
     const path = cwd.get();
     if (!path) return;
+    if (isSmart(path)) {
+      const sm = smartOf(path);
+      segs.append(h('span', { class: 'crumb crumb-static', text: path.includes('/tag-') ? 'Tags' : 'Smart folders' }), h('span', { class: 'crumb-sep', text: '›' }), h('span', { class: 'crumb crumb-static', text: sm?.name ?? 'Missing', title: sm ? sm.query : '' }));
+      return;
+    }
     const s = sep(path);
     const parts = path.split(s).filter(Boolean);
     let acc = '';
@@ -235,7 +237,12 @@ const shelfAdd = (): void => {
   addToShelf(sel.map((e) => ({ path: e.path, is_dir: e.is_dir })));
 };
 const shelfToggle = (): void => void import('./shelf').then((m) => m.toggleShelf(document.querySelector<HTMLElement>('.shelf-btn')));
-
+/** Tags (A12.3) and smart folders (A12.4): dialogs load on first use. */
+const tagUi = () => import('./tagdialog');
+const tagSel = (paths = selectedEntries().map((e) => e.path)): void => {
+  if (!paths.length) return toast('Select files or folders to tag.');
+  void tagUi().then((m) => m.tagDialog(paths));
+};
 const viewMenu = (x: number, y: number): void => {
   const v = viewState.get();
   const lead = v.sort[0];
@@ -255,101 +262,26 @@ const viewMenu = (x: number, y: number): void => {
   ]);
 };
 
+/** Smart folders follow the index and tags: re-run a shown one at most every 2 s. */
+const refreshSmartPanes = (): void => {
+  let timer = 0;
+  const later = (): void => {
+    if (timer || ![0, 1].some((i) => isSmart(panes[i as PaneId].cwd.get()))) return;
+    timer = window.setTimeout(() => {
+      timer = 0;
+      for (const i of [0, 1] as PaneId[]) if (isSmart(panes[i].cwd.get())) void refresh(i);
+    }, 2000);
+  };
+  indexStatus.sub(later);
+  tagTick.sub(later);
+};
+
 // ── Context menus ───────────────────────────────────────────────────────────
 
-const listMenu = (e: MouseEvent, entry: { path: string; is_dir: boolean } | null): void => {
-  const clip = clipboard.get() || osClip.get();
-  const dir = cwd.get();
-  const items: MenuItem[] = entry
-    ? [
-        { label: 'Open', keys: 'Enter', run: () => void openEntry(entry) },
-        ...(entry.is_dir
-          ? [{ label: 'Open in new tab', run: () => newTab(entry.path, false) }]
-          : [
-              { label: 'Open in P6', keys: 'Space', run: () => preview(entry.path) },
-              { label: 'Open in default app', run: () => void openInDefaultApp(entry.path) },
-            ]),
-        ...(!entry.is_dir && isWindows ? [{ label: 'Open with…', run: () => void openWith(entry.path) }] : []),
-        { label: 'Open in Terminal', run: () => terminalHere(entry.is_dir ? entry.path : dir) },
-        ...editorItems(entry.path),
-        ...(entry.is_dir
-          ? [
-              ...pinItems(entry.path),
-              indexMenuItem(entry.path),
-              { label: 'Sort into library…', run: () => void organiser().then((m) => m.sortFolder(entry.path)) },
-            ]
-          : []),
-        'sep',
-        { label: 'Cut', keys: 'Ctrl+X', run: () => copySel(true) },
-        { label: 'Copy', keys: 'Ctrl+C', run: () => copySel(false) },
-        ...(isDual()
-          ? [
-              { label: 'Copy to other pane', keys: 'Alt+F5', run: () => toOtherPane(false) },
-              { label: 'Move to other pane', keys: 'Alt+F6', run: () => toOtherPane(true) },
-            ]
-          : []),
-        'sep',
-        ...(!entry.is_dir && isArchive(entry.path)
-          ? [
-              { label: 'Extract here', run: () => void extractArchive(entry.path, null) },
-              { label: 'Extract to…', run: () => void extractTo(entry.path) },
-            ]
-          : []),
-        { label: 'Compress to ZIP', run: () => void compressPaths([...selection.get()]) },
-        ...(entry.is_dir && clip ? [{ label: 'Paste into folder', run: () => void paste(entry.path) }] : []),
-        'sep',
-        selection.get().size > 1
-          ? { label: 'Rename…', keys: 'F2', run: batchRename }
-          : { label: 'Rename', keys: 'F2', run: () => ui.startRename(entry.path) },
-        { label: 'Delete', keys: 'Delete', run: () => void deleteSel(false), danger: true },
-        'sep',
-        { label: 'Add to Shelf', keys: 'Ctrl+Shift+S', run: shelfAdd },
-        { label: 'Copy path', keys: 'Ctrl+Shift+C', run: () => void copyPaths() },
-        { label: 'Copy name', run: () => void copyNames() },
-        { label: isWindows ? 'Show in Explorer' : 'Show in system file manager', run: () => void reveal(entry.path) },
-        'sep',
-        { label: 'Properties', keys: 'Alt+Enter', run: () => void properties(entry.path) },
-      ]
-    : [
-        { label: 'New folder', keys: 'Ctrl+Shift+N', run: () => void newFolder() },
-        { label: 'New text file', run: () => void newTextFile() },
-        'sep',
-        { label: 'Paste', keys: 'Ctrl+V', run: () => void paste(), disabled: !clip },
-        { label: 'Select all', keys: 'Ctrl+A', run: selectAll },
-        'sep',
-        { label: 'View…', run: () => viewMenu(e.clientX, e.clientY) },
-        { label: isDual() ? 'Single pane' : 'Dual pane', keys: 'Ctrl+\\', run: () => void toggleDual() },
-        ...(isDual() ? [{ label: 'Compare panes', keys: 'Ctrl+Shift+\\', run: () => void comparePanes() }] : []),
-        { label: 'Open in Terminal', keys: 'Ctrl+`', run: () => terminalHere(dir) },
-        ...editorItems(dir),
-        { label: 'Copy folder path', run: () => void copyPaths([dir]) },
-        ...pinItems(dir),
-        indexMenuItem(dir),
-        { label: 'Sort this folder into library…', run: () => void organiser().then((m) => m.sortFolder(dir)) },
-        { label: 'History (undo / redo)…', run: () => showHistory(sortingHistory) },
-        { label: 'Move history (undo sorting)…', run: sortingHistory },
-        { label: `Launch AI CLI here (${settings.get().aiCli})`, run: () => void openTerminal(dir, undefined, settings.get().aiCli) },
-        { label: 'Refresh', keys: 'F5', run: () => void refresh() },
-        'sep',
-        { label: 'Properties', run: () => void properties(dir) },
-      ];
-  openMenu(e.clientX, e.clientY, items);
-};
-
-const treeMenu = (e: MouseEvent, path: string, isDir: boolean): void => {
-  const clip = clipboard.get() || osClip.get();
-  openMenu(e.clientX, e.clientY, [
-    { label: 'Open', run: () => void openEntry({ path, is_dir: isDir }) },
-    ...(isDir ? [{ label: 'Open in new tab', run: () => newTab(path, false) }] : []),
-    ...(isDir ? [{ label: 'Open in Terminal', run: () => terminalHere(path) }, ...editorItems(path), ...pinItems(path), indexMenuItem(path)] : []),
-    ...(isDir && clip ? [{ label: 'Paste into folder', run: () => void paste(path) }] : []),
-    'sep',
-    { label: 'Copy path', run: () => void copyPaths([path]) },
-    { label: isWindows ? 'Show in Explorer' : 'Show in system file manager', run: () => void reveal(path) },
-    'sep',
-    { label: 'Properties', run: () => void properties(path) },
-  ]);
-};
+const menus = () => import('./menus');
+const menuCtx = (): MenuCtx => ({ preview, batchRename, organiser, shelfAdd, tagSel, viewMenu, sortingHistory, openTerminal, isWindows });
+const listMenu = (e: MouseEvent, entry: { path: string; is_dir: boolean } | null): void => void menus().then((m) => m.listMenu(menuCtx(), e, entry));
+const treeMenu = (e: MouseEvent, path: string, isDir: boolean): void => void menus().then((m) => m.treeMenu(menuCtx(), e, path, isDir));
 
 // ── Splitters ───────────────────────────────────────────────────────────────
 
@@ -469,6 +401,7 @@ const paletteCtx = (): import('./commands').Ctx => ({
   folderSizes,
   shelfAdd,
   shelfToggle,
+  tagSel: () => tagSel(),
 });
 
 
@@ -515,7 +448,8 @@ const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
     else if (e.altKey && k === 'ArrowUp') goUp();
     else if (e.altKey && k === 'Enter') {
       const sel = selectedEntries();
-      void properties(sel[0]?.path ?? cwd.get());
+      const p = sel[0]?.path ?? cwd.get();
+      if (!isSmart(p)) void properties(p);
     } else if (k === 'F5') void refresh();
     else if (ctrl && !e.shiftKey && k.toLowerCase() === 't') newTab(cwd.get());
     else if (ctrl && e.shiftKey && k.toLowerCase() === 't') reopenClosedTab();
@@ -532,6 +466,7 @@ const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
     else if (ctrl && e.shiftKey && !e.altKey && e.code === 'KeyS') shelfAdd();
     else if (ctrl && e.altKey && !e.shiftKey && e.code === 'KeyS') shelfToggle();
     else if (ctrl && e.shiftKey && k.toLowerCase() === 'c') void copyPaths();
+    else if (ctrl && !e.shiftKey && !e.altKey && e.code === 'KeyG') tagSel();
     else if (ctrl && e.shiftKey && k.toLowerCase() === 'e') {
       const ed = preferredEditor();
       if (ed) openInEditor(ed.id, cwd.get());
@@ -670,7 +605,9 @@ const start = async (): Promise<void> => {
     }
   };
   watchIndex();
+  initTags();
   initViews();
+  refreshSmartPanes();
   initFolderSizes();
   rp = buildRightPanel(right);
   termHost = bottom;
@@ -693,12 +630,14 @@ const start = async (): Promise<void> => {
         void refresh(i);
       }
     if (hit) void refreshTreeNode(ev.payload);
+    // Something here may have been renamed or moved away: let tags follow it.
+    void api.tagsHeal([ev.payload]).catch(() => {});
   });
   on(window, 'contextmenu', (e) => e.preventDefault()); // no browser menu anywhere
 
   void loadEditors();
   // Warm the lazy chunks once the window is idle, so first use is instant.
-  const warm = (): void => (void Promise.all([import('./viewer'), import('./chat')]), checkOsClip());
+  const warm = (): void => (void Promise.all([import('./viewer'), import('./chat'), import('./menus')]), checkOsClip());
   on(window, 'focus', checkOsClip);
   if ('requestIdleCallback' in window) requestIdleCallback(warm, { timeout: 4000 });
   else setTimeout(warm, 2000);

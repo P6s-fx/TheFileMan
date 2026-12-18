@@ -19,6 +19,7 @@ import { fileKind, icon, typeLabel } from './icons';
 import { activePane, clipboard, panes, settings, type ColKey, type PaneId, type ViewMode } from './store';
 import { COLS, COL_ORDER, NAME_MIN, columnsWidth, comparator, fitColumns, grouper, needsMeta } from './columns';
 import { metaTick, sizeTick, wantMeta } from './meta';
+import { tagDots, tagLabel, tagTick, tagsOf } from './tagstate';
 import { setViewState } from './views';
 import { openMenu } from './menu';
 import { addToShelf } from './shelfstate';
@@ -32,6 +33,8 @@ const PAD = 6; // inner padding of grid views
 interface Item extends HTMLElement {
   ico: HTMLElement;
   nm: HTMLElement;
+  /** Tag dots (A12.3). */
+  dots: HTMLElement;
   a?: HTMLElement;
   b?: HTMLElement;
   /** Details: one cell per shown column after Name. */
@@ -332,16 +335,18 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
   const makeItem = (): Item => {
     const ico = h('span', { class: 'ico' });
     const nm = h('span', { class: 'name' });
+    const dots = h('span', { class: 'tags' });
+    dots.hidden = true;
     let el: Item;
     if (L.mode === 'details') {
       const cells = shownCols.map((k) => h('div', { class: `c c-${k}${COLS[k].right ? ' c-right' : ''}`, role: 'gridcell' }));
-      el = Object.assign(h('div', { class: 'row', role: 'row' }, h('div', { class: 'c c-name', role: 'gridcell' }, ico, nm), ...cells), { ico, nm, cells });
+      el = Object.assign(h('div', { class: 'row', role: 'row' }, h('div', { class: 'c c-name', role: 'gridcell' }, ico, nm, dots), ...cells), { ico, nm, dots, cells });
     } else if (L.mode === 'tiles') {
       const a = h('span', { class: 'sub' });
       const b = h('span', { class: 'sub' });
-      el = Object.assign(h('div', { class: 'row', role: 'row' }, ico, h('div', { class: 'meta' }, nm, a, b)), { ico, nm, a, b });
+      el = Object.assign(h('div', { class: 'row', role: 'row' }, ico, h('div', { class: 'meta' }, nm, a, b), dots), { ico, nm, dots, a, b });
     } else {
-      el = Object.assign(h('div', { class: 'row', role: 'row' }, ico, nm), { ico, nm });
+      el = Object.assign(h('div', { class: 'row', role: 'row' }, ico, nm, dots), { ico, nm, dots });
     }
     rowsHost.append(el);
     return el;
@@ -392,6 +397,11 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
       el.ico.dataset.key = key;
     }
     el.nm.textContent = displayName(e);
+    const tb = tagsOf(e.path);
+    if (String(tb) !== (el.dots.dataset.b ?? '0')) {
+      tagDots(tb, el.dots);
+      el.dots.dataset.b = String(tb);
+    }
     if (L.mode === 'details') {
       shownCols.forEach((k, j) => {
         const t = COLS[k].text(e);
@@ -401,7 +411,8 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
       el.a!.textContent = typeLabel(e.is_dir, e.ext);
       el.b!.textContent = e.is_dir ? formatDate(e.modified) : formatSize(e.size);
     }
-    el.title = mk ? `${e.name}\n${MARK_TEXT[mk]}` : e.name;
+    const tl = tb ? `\nTags: ${tagLabel(tb)}` : '';
+    el.title = (mk ? `${e.name}\n${MARK_TEXT[mk]}` : e.name) + tl;
     el.hidden = false;
   };
 
@@ -951,6 +962,7 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
   // New metadata or folder sizes: re-sort only when the order depends on them.
   metaTick.sub(() => (needsMeta(pv.get().sort) ? rebuildView() : render()));
   sizeTick.sub(() => (pv.get().sort.some((r) => r.key === 'size') ? rebuildView() : render()));
+  tagTick.sub(() => (pv.get().sort.some((r) => r.key === 'tags') || pv.get().group !== 'none' ? rebuildView() : render()));
   selection.sub(render);
   clipboard.sub(render);
   settings.sub(rebuildView);

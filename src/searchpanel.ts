@@ -2,7 +2,7 @@
 // documents, from one box. Snippet highlights arrive as byte ranges and are
 // rendered with textContent (never HTML).
 import { api, errText, type ContentHit, type NameHit } from './api';
-import { openEntry, revealInList, ui } from './actions';
+import { navigate, openEntry, revealInList, ui } from './actions';
 import { openMenu } from './menu';
 import { toast } from './dialogs';
 import { baseName, formatDate, h, on, parentOf } from './dom';
@@ -47,13 +47,30 @@ export const buildSearchPanel = (): { el: HTMLElement; focus: () => void } => {
   const scope = h('input', { type: 'checkbox' });
   const meta = h('span', { class: 'ix-dim sr-meta' });
   const results = h('div', { class: 'sr-results', role: 'listbox' });
+  const save = h('button', { class: 'link-btn', text: 'Save as smart folder', title: 'Keep this search as a folder in the tree' });
+  // Plain-English filters (A12.2): what the words were taken to mean, and a way back.
+  const interp = h('div', { class: 'sr-interp', 'aria-live': 'polite' });
+  interp.hidden = true;
   const el = h(
     'div',
     { class: 'sr' },
     h('div', { class: 'sr-box' }, icon('search'), input),
-    h('div', { class: 'sr-opts' }, h('label', { class: 'ix-check' }, scope, h('span', { text: 'This folder only' })), meta),
+    h('div', { class: 'sr-opts' }, h('label', { class: 'ix-check' }, scope, h('span', { text: 'This folder only' })), meta, save),
+    interp,
     results,
   );
+  save.hidden = true;
+  /** The user chose "search the words instead" for this exact text. */
+  let literal = '';
+  /** What actually ran (after interpretation). */
+  let ran = '';
+  on(save, 'click', () => {
+    if (!ran) return;
+    void import('./tagdialog').then(async (m) => {
+      const p = await m.smartDialog(ran, scope.checked ? cwd.get() : null);
+      if (p) void navigate(p);
+    });
+  });
 
   let rows: Row[] = [];
   let active = -1;
@@ -111,6 +128,18 @@ export const buildSearchPanel = (): { el: HTMLElement; focus: () => void } => {
     );
   };
 
+  const showInterp = (filters: string[] | null, q: string): void => {
+    interp.hidden = !filters;
+    if (!filters) return;
+    const back = h('button', { class: 'link-btn', text: 'Search the words instead' });
+    on(back, 'click', () => {
+      literal = q;
+      void run();
+      input.focus();
+    });
+    interp.replaceChildren(h('span', { class: 'ix-dim', text: 'Interpreted as ' }), ...filters.map((f) => h('code', { class: 'sr-chip', text: f })), back);
+  };
+
   const run = async (): Promise<void> => {
     const q = input.value.trim();
     const my = ++seq;
@@ -118,18 +147,28 @@ export const buildSearchPanel = (): { el: HTMLElement; focus: () => void } => {
       rows = [];
       results.replaceChildren();
       meta.textContent = '';
+      save.hidden = true;
+      interp.hidden = true;
+      ran = '';
       return;
     }
-    const where = scope.checked ? cwd.get() : null;
+    const where = scope.checked && !cwd.get().startsWith('p6://') ? cwd.get() : null;
     const t0 = performance.now();
     try {
-      // Words only for content search: filters like ext: apply to names.
-      const contentQ = q
-        .split(/\s+/)
-        .filter((w) => !/^(ext:|type:|\*\.)/i.test(w))
-        .join(' ');
-      const [names, found] = await Promise.all([api.searchNames(q, where, 100), contentQ ? api.searchContent(contentQ, where, 30) : Promise.resolve([])]);
+      const nl = literal === q ? null : await api.searchInterpret(q).catch(() => null);
       if (my !== seq) return;
+      const run = nl ? nl[0] : q;
+      ran = run;
+      showInterp(nl ? nl[1] : null, q);
+      // Rust applies the same filters to both: names directly, documents per file.
+      const meaning = indexStatus.get()?.semantic.enabled && indexStatus.get()?.semantic.model;
+      const [names, found, related] = await Promise.all([
+        api.searchNames(run, where, 100),
+        api.searchContent(run, where, 30),
+        meaning ? api.searchSemantic(run, where, 10).catch(() => []) : Promise.resolve([]),
+      ]);
+      if (my !== seq) return;
+      save.hidden = false;
       // A document that matched only by its name is already listed under Files.
       const named = new Set(names.map((x) => x.path));
       const docs = found.filter((x) => x.highlights.length || !named.has(x.path));
@@ -144,7 +183,14 @@ export const buildSearchPanel = (): { el: HTMLElement; focus: () => void } => {
         results.append(h('div', { class: 'sr-group', text: `Inside documents (${docs.length})` }));
         docs.forEach((x) => addRow(x.path, false, contentRow(x)));
       }
-      if (!names.length && !docs.length) {
+      // Meaning search (A12.7): only what the exact searches didn't already list.
+      const shown = new Set([...names.map((x) => x.path), ...docs.map((x) => x.path)]);
+      const rel = related.filter((x) => !shown.has(x.path));
+      if (rel.length) {
+        results.append(h('div', { class: 'sr-group', text: `Related documents (${rel.length})`, title: 'Close in meaning to your words, found on this computer' }));
+        rel.forEach((x) => addRow(x.path, false, contentRow({ path: x.path, name: x.name, modified: x.modified, snippet: x.snippet, highlights: [], score: x.score })));
+      }
+      if (!names.length && !docs.length && !rel.length) {
         const st = indexStatus.get();
         results.append(
           h('div', { class: 'rp-placeholder', text: st && st.roots.length ? 'No matches.' : 'Nothing is indexed yet. Open the Index tab and add a folder.' }),

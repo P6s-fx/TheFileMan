@@ -1,6 +1,7 @@
 // Update notices (docs/07-UPDATES.md): a quiet notice when a new version is out,
 // never forced, and Settings → Software updates with every newer version's notes.
 // Loaded on demand. All text from the service is shown with textContent.
+import { getVersion } from '@tauri-apps/api/app';
 import { api, errText, type UpdAsset, type UpdNote, type UpdRelease, type Updates } from './api';
 import { host } from './dialogs';
 import { h, on } from './dom';
@@ -44,6 +45,8 @@ export const compareVersions = (a: string, b: string): number => {
 const offered = (): string | null => {
   const rec = last?.data.recommended;
   if (!rec || last?.channel !== settings.get().updateChannel) return null;
+  // An answer saved by an older P6 may name the version now running.
+  if (compareVersions(rec, last.data.current) <= 0) return null;
   const skip = settings.get().updateSkip;
   if (skip && compareVersions(rec, skip) <= 0) return null;
   return rec;
@@ -99,6 +102,9 @@ const notice = (v: string): void => {
 
 /** At start-up: show what is known, and ask the service if the last answer is a day old. */
 export const backgroundCheck = async (): Promise<void> => {
+  // P6 was updated since the last answer: that answer is about another version.
+  const running = await getVersion().catch(() => '');
+  if (last && running && last.data.current !== running) last = null;
   listeners.add(paintStatus);
   settings.sub(paintStatus);
   paintStatus();

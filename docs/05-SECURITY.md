@@ -67,6 +67,7 @@ P6 can do three risky things at once: it browses and changes files, it runs a te
   - users can add patterns.
 - **Private folders.** Any folder can be marked "Never send to AI". Its files remain searchable in P6 but are excluded from every AI tool result.
 - **Free-tier warning.** Some free tiers allow the provider to use prompts to improve their models. When the user picks such a preset (currently Gemini's free tier and Mistral's free tier), P6 shows the warning once and links to the provider's terms. P6 makes no claim about a provider's data handling; it states what it sends.
+- **Tags, smart folders, OCR text and meaning-search vectors** are stored only in the P6 data folder (`tags.json`, `ocr.bin`, `semantic.bin`, the text index). Tags are never written into the files. OCR runs on this computer (Windows OCR or tesseract), and meaning search embeds text on this computer; neither sends anything anywhere.
 - **Chat history** is stored locally in the P6 data folder and can be cleared from Settings. The index and history are not encrypted at rest, and they rely on the operating-system account's protection. That is documented in the README.
 
 ## S6. Secrets
@@ -101,6 +102,7 @@ P6 can do three risky things at once: it browses and changes files, it runs a te
 - `Cargo.lock` and `pnpm-lock.yaml` are committed. The `Dependency audit` workflow runs `cargo audit` and `pnpm audit --prod` every week and on any change to a lockfile, and fails if `THIRD-PARTY-NOTICES.md` is out of date. Licences are reviewed through that file (`scripts/notices.mjs` lists any that are not permissive); `cargo deny` is not set up yet.
 - Dependencies are kept minimal: about 5 runtime npm packages.
 - Update notices (07-UPDATES.md) only describe releases: the app sends just its version, OS and channel, accepts download links only from the project's GitHub releases, and shows notes as plain text. The release service needs a token for writes and does not log IP addresses.
+- The meaning-search model (A12.7) is downloaded only when the user turns the feature on, from two fixed Hugging Face URLs. Each file is checked against a SHA-256 hash built into P6 (and its exact size) before use; a mismatch discards it. The request carries nothing about the user.
 - Updates use the Tauri updater with Ed25519-signed artifacts. The public key is embedded and the private key is kept offline or in a CI secret. Updates are checked at most daily, can be switched off, and the user is asked before installing.
 - Windows releases are code-signed (P1). Linux packages are distributed with checksums.
 
