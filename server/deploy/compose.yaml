@@ -1,0 +1,46 @@
+# p6-updates on the server. Copy this folder to /opt/p6-updates (see server/README.md).
+#
+#   docker compose up -d                    service only, on 127.0.0.1:8080 (behind your own nginx/Caddy)
+#   COMPOSE_PROFILES=caddy in .env          also run Caddy here, with automatic HTTPS
+services:
+  p6-updates:
+    image: ghcr.io/p6s-fx/p6-updates:${P6U_TAG:-latest}
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/data
+    # Only reachable from this machine; the public side is the reverse proxy.
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options: { max-size: 1m, max-file: "3" }
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: [caddy]
+    restart: unless-stopped
+    depends_on: [p6-updates]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    # Only the domain: the write token stays in the service's own environment.
+    environment:
+      P6U_DOMAIN: ${P6U_DOMAIN:?set P6U_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options: { max-size: 1m, max-file: "3" }
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -230,6 +230,7 @@ Everything works without a mouse, and the shortcut sheet opens with F1 (or Ctrl+
 ### B5. Packaging and updates (Phase 6)
 - Windows: NSIS installer and MSI, code-signed (P1). Linux: AppImage, .deb and .rpm.
 - Signed auto-update from GitHub Releases. It can be turned off, and the user is asked before installing.
+- **Update notices** (spec: [07-UPDATES.md](07-UPDATES.md)): a quiet notice when a new version is out, never forced; Settings → Software updates lists every newer version with plain-language notes, recommends the latest and lets the user pick one. Release notes come from a small self-hosted service (`server/`), which also feeds the website's Releases page.
 
 ---
 

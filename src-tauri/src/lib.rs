@@ -21,6 +21,7 @@ mod organise;
 mod pty;
 mod thumbs;
 mod undo;
+mod updates;
 mod viewer;
 mod watch;
 mod windows;
@@ -375,6 +376,27 @@ fn watch_dir(app: AppHandle, window: tauri::Window, w: State<'_, watch::DirWatch
     // Each window has up to two file lists (dual pane), each watching its own folder.
     let pane = pane.unwrap_or(0).min(1);
     w.watch(app, &format!("{}#{pane}", window.label()), &path)
+}
+
+/// Newer versions from the release service (docs/07-UPDATES.md).
+#[tauri::command]
+async fn updates_check(channel: String) -> Res<updates::Updates> {
+    updates::check(&channel).await
+}
+
+/// Whether this build knows the release service (a build without it never asks).
+#[tauri::command]
+fn updates_configured() -> bool {
+    updates::configured()
+}
+
+/// Open a download or release page, only if it is on the project's GitHub releases.
+#[tauri::command]
+fn updates_open(url: String) -> Res<()> {
+    if !updates::allowed(&url) {
+        return Err("Only downloads from the project's GitHub releases can be opened.".into());
+    }
+    tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -948,6 +970,9 @@ pub fn run() {
             reveal_path,
             watch_dir,
             platform,
+            updates_check,
+            updates_configured,
+            updates_open,
             drag_out,
             clip_set,
             clip_has,

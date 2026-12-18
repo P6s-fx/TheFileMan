@@ -100,6 +100,7 @@ P6 can do three risky things at once: it browses and changes files, it runs a te
 ## S9. Supply chain and updates
 - `Cargo.lock` and `pnpm-lock.yaml` are committed. The `Dependency audit` workflow runs `cargo audit` and `pnpm audit --prod` every week and on any change to a lockfile, and fails if `THIRD-PARTY-NOTICES.md` is out of date. Licences are reviewed through that file (`scripts/notices.mjs` lists any that are not permissive); `cargo deny` is not set up yet.
 - Dependencies are kept minimal: about 5 runtime npm packages.
+- Update notices (07-UPDATES.md) only describe releases: the app sends just its version, OS and channel, accepts download links only from the project's GitHub releases, and shows notes as plain text. The release service needs a token for writes and does not log IP addresses.
 - Updates use the Tauri updater with Ed25519-signed artifacts. The public key is embedded and the private key is kept offline or in a CI secret. Updates are checked at most daily, can be switched off, and the user is asked before installing.
 - Windows releases are code-signed (P1). Linux packages are distributed with checksums.
 

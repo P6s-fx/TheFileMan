@@ -397,6 +397,7 @@ Why: copying and moving are one blocking call today. There is no progress, no pa
 - Done: thumbnails (`thumbs.rs`, `p6thumb` protocol, disk cache trimmed to 400 MB, 4 workers newest-first) and the Photos view; type-to-filter; reopen closed tab, pinned tabs, sessions (lazy `sessions.ts`).
 - Bundle: `win.ts` replaces `@tauri-apps/api/window` and `webview`, so the main bundle went from 99.5 KB to 83 KB before these features, and is 87.7 KB with them.
 - Done (2026-12-18): dual pane. `list.ts` is now one instance per pane; `store.ts` keeps per-pane state behind `cwd` / `entries` / `selection` / `history`, which follow the active pane; tabs belong to pane 0; one folder watcher per pane (`window#pane`). Compare panes (lazy `compare.ts`). Keys: Ctrl+\ toggle, F6 between panes, Alt+F5 / Alt+F6 copy / move across (F5 stays Refresh), Ctrl+Shift+\ compare.
+- Also done (2026-12-18, outside the phase plan, at the owner's request): update notices and the release service (docs/07-UPDATES.md): `server/` (p6-updates), `updates.rs` + lazy `updates.ts`, Settings → Software updates, workflows `server.yml` and `release-notes.yml`, the website's /releases page.
 - Next: the Shelf; metadata columns, multi-sort, grouping and per-folder view memory; folder sizes in the list.
 
 ## Phase 13: Search nobody else has (target v0.13.0)

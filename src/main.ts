@@ -695,6 +695,8 @@ const start = async (): Promise<void> => {
   on(window, 'focus', checkOsClip);
   if ('requestIdleCallback' in window) requestIdleCallback(warm, { timeout: 4000 });
   else setTimeout(warm, 2000);
+  // New version? Asked at most once a day, a little after start-up (docs/07-UPDATES.md).
+  if (win.label === 'main') setTimeout(() => void import('./updates').then((m) => m.backgroundCheck()), 10_000);
   const places = await api.places();
   const home = places.find((p) => p.kind === 'home') ?? places[0];
   if (home) await initTabs(home.path);

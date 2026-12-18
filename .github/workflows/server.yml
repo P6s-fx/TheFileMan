@@ -1,0 +1,101 @@
+name: Release service
+
+# Tests, builds and deploys p6-updates (server/, docs/07-UPDATES.md).
+# Deploying needs the server set up first (server/README.md); until the
+# repository variable P6U_DEPLOY is "true", this only tests and builds.
+on:
+  push:
+    branches: [main]
+    paths: ['server/**', '.github/workflows/server.yml']
+  pull_request:
+    paths: ['server/**', '.github/workflows/server.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-service-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/p6s-fx/p6-updates
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  image:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: server
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Release notes service for P6 File Manager
+            org.opencontainers.image.licenses=MIT
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    needs: image
+    if: vars.P6U_DEPLOY == 'true'
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - name: Run the new image on the server
+        env:
+          KEY: ${{ secrets.P6U_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.P6U_SSH_KNOWN_HOSTS }}
+          HOST: ${{ secrets.P6U_SSH_HOST }}
+          USER: ${{ secrets.P6U_SSH_USER }}
+          PORT: ${{ secrets.P6U_SSH_PORT }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy
+          chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # The key can only run deploy.sh; the argument is the image tag.
+          ssh -i ~/.ssh/deploy -p "${PORT:-22}" -o StrictHostKeyChecking=yes -o BatchMode=yes "$USER@$HOST" "$GITHUB_SHA"
+          rm -f ~/.ssh/deploy
+      - name: Check it answers
+        env:
+          URL: ${{ vars.P6U_URL }}
+        run: |
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS "$URL/healthz"; then exit 0; fi
+            sleep 5
+          done
+          echo "The service did not answer at $URL/healthz" >&2
+          exit 1

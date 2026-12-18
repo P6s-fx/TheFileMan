@@ -41,6 +41,8 @@ The version lives in three files and they must match:
 6. **Wait for the Release workflow** (Actions tab, about 20–30 minutes). It runs the tests again, builds Windows (NSIS, MSI) and Linux (AppImage, deb, rpm) installers, creates a **draft** release with them, and adds `SHA256SUMS.txt`.
 7. **Review and publish the draft** on the Releases page: check the assets are all there, paste the changelog section into the notes, then press **Publish release**. A tag with a hyphen (`v0.8.0-beta.1`) is marked as a pre-release automatically.
 
+8. **Release notes go out by themselves.** Publishing runs the **Release notes** workflow, which sends that version's `CHANGELOG.md` section and its downloads to the release service (`server/`, docs/07-UPDATES.md). P6 then shows the update notice, and the website lists the version. If a note needs fixing, edit `CHANGELOG.md` and run that workflow again for the tag.
+
 ## If something goes wrong
 
 - **The workflow failed before the release was created:** fix the problem, then move the tag to the fixed commit:

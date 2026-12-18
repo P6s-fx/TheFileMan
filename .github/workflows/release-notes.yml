@@ -1,0 +1,50 @@
+name: Release notes
+
+# When a release is published, send its notes (from CHANGELOG.md) and its
+# downloads to p6-updates, which feeds the app's update notice and the website
+# (docs/07-UPDATES.md). Run it by hand to re-send any version.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to send, e.g. v0.12.0'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  send:
+    # Nothing to send to until the service is set up (server/README.md).
+    if: vars.P6U_URL != ''
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build the record
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > assets.txt
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt || touch SHA256SUMS.txt
+          node scripts/release-notes.mjs "$TAG" --assets assets.txt --sums SHA256SUMS.txt > release.json
+          cat release.json
+
+      - name: Send it
+        env:
+          URL: ${{ vars.P6U_URL }}
+          TOKEN: ${{ secrets.P6U_TOKEN }}
+        run: |
+          curl -fsS --fail-with-body -X PUT \
+            -H "Authorization: Bearer $TOKEN" \
+            -H 'Content-Type: application/json' \
+            --data-binary @release.json \
+            "$URL/v1/releases/${TAG#v}"

@@ -2788,3 +2788,109 @@ kbd {
   font-size: 11px;
   white-space: nowrap;
 }
+
+/* ── Software updates (Settings) and the status bar notice ─────────────── */
+.status-upd {
+  flex: none;
+  padding: 0 6px;
+  color: var(--accent);
+  font: inherit;
+}
+.status-upd:hover {
+  text-decoration: underline;
+}
+.upd-note {
+  max-width: 560px;
+}
+.upd-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+.upd-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-side);
+}
+.upd-card.rec {
+  border-color: var(--accent);
+}
+.upd-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  cursor: default;
+}
+.upd-head::-webkit-details-marker {
+  display: none;
+}
+.upd-head::before {
+  content: '›';
+  width: 10px;
+  color: var(--fg-dim);
+  transition: transform 0.1s;
+}
+.upd-card[open] .upd-head::before {
+  transform: rotate(90deg);
+}
+.upd-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-lg);
+}
+.upd-ver {
+  font-weight: 600;
+}
+.upd-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.85em;
+}
+.upd-badge.beta {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.upd-date {
+  margin-left: auto;
+  color: var(--fg-dim);
+}
+.upd-body {
+  padding: 0 14px 12px 30px;
+}
+.upd-summary {
+  margin: 0 0 8px;
+}
+.upd-group-title {
+  margin-top: 8px;
+  font-weight: 600;
+  color: var(--fg-dim);
+  font-size: 0.92em;
+}
+.upd-group ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.upd-group li {
+  margin: 3px 0;
+  overflow-wrap: anywhere;
+}
+.upd-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+.upd-warn {
+  padding: 8px 12px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-lg);
+  color: var(--fg);
+}
+.upd .btn {
+  white-space: nowrap;
+}

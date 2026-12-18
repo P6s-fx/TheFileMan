@@ -10,6 +10,7 @@ import { clearRecent } from './recent';
 import { api } from './api';
 import { listShells } from './terminal';
 import { buildAiSettings } from './aisettings';
+import { buildUpdatesSettings } from './updates';
 import type { OpenHow } from './filetypes';
 
 const row = (label: string, hint: string, control: Node): HTMLElement =>
@@ -263,6 +264,7 @@ export const openSettings = (section?: string): void => {
     ['Terminal', h('div', {}, row('Default shell', 'Used by the + button, Ctrl+` and "Open in Terminal". The ⌄ button opens any other shell.', shellPicker()))],
     ['AI', buildAiSettings()],
     ['Integrations', integrations()],
+    ['Software updates', buildUpdatesSettings()],
     ['Indexing', h('div', { class: 'set-soon', text: 'Indexed folders, exclusions, sensitive files and private folders are managed in the Index tab of the right panel.' })],
     [
       'About',
@@ -271,7 +273,7 @@ export const openSettings = (section?: string): void => {
         { class: 'about' },
         aboutVersion(),
         h('p', { text: 'An open-source project by P6s (p6s.in). Source code, releases and issues: github.com/P6s-fx/TheFileMan' }),
-        h('p', { text: 'No telemetry, no accounts, no servers. Your files stay on this computer.' }),
+        h('p', { text: 'No telemetry and no accounts. Your files stay on this computer. The only thing P6 asks a server for by itself is whether a new version exists (Software updates, can be turned off).' }),
         h('p', { text: 'Licence: MIT. Built with open-source components; RAR extraction uses UnRAR by Alexander Roshal.' }),
         noticesButton(),
       ),

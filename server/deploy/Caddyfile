@@ -1,0 +1,11 @@
+# HTTPS for the release service. Caddy gets and renews the certificate itself.
+# No access log: the service keeps no IP addresses, and neither does this.
+{$P6U_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+	reverse_proxy p6-updates:8080
+}

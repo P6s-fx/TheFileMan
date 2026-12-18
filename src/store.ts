@@ -59,6 +59,13 @@ export interface Settings {
   dual: boolean;
   /** Dual pane: one above the other instead of side by side. */
   dualStacked: boolean;
+  /** Look for a new version once a day (docs/07-UPDATES.md). */
+  updateCheck: boolean;
+  updateChannel: 'stable' | 'beta';
+  /** "Skip this version": no notice for it (or older ones). */
+  updateSkip: string;
+  /** The version the notice was last shown for, so it shows once. */
+  updateNotified: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -94,6 +101,10 @@ export const DEFAULT_SETTINGS: Settings = {
   typing: 'jump',
   dual: false,
   dualStacked: false,
+  updateCheck: true,
+  updateChannel: 'stable',
+  updateSkip: '',
+  updateNotified: '',
 };
 
 const SETTINGS_KEY = 'p6.settings.v1';

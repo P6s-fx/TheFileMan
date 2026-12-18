@@ -206,7 +206,43 @@ export interface HistoryRow {
   can_redo: boolean;
 }
 
+/** Update notices (docs/07-UPDATES.md). */
+export interface UpdNote {
+  text: string;
+  details: string[];
+}
+export interface UpdAsset {
+  os: string;
+  kind: string;
+  name: string;
+  url: string;
+  size: number;
+  sha256: string;
+}
+export interface UpdRelease {
+  version: string;
+  date: string;
+  summary: string | null;
+  added: UpdNote[];
+  changed: UpdNote[];
+  fixed: UpdNote[];
+  security: UpdNote[];
+  assets: UpdAsset[];
+}
+export interface Updates {
+  current: string;
+  latest: string | null;
+  recommended: string | null;
+  behind: number;
+  current_yanked: boolean;
+  current_yank_reason: string | null;
+  releases: UpdRelease[];
+}
+
 export const api = {
+  updatesCheck: (channel: string) => invoke<Updates>('updates_check', { channel }),
+  updatesConfigured: () => invoke<boolean>('updates_configured'),
+  updatesOpen: (url: string) => invoke<void>('updates_open', { url }),
   places: () => invoke<Place[]>('places'),
   listDir: (path: string, showHidden: boolean) => invoke<Entry[]>('list_dir', { path, showHidden }),
   listSubdirs: (path: string, showHidden: boolean) =>

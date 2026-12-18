@@ -52,6 +52,8 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The release service for update notices (docs/07-UPDATES.md); empty = no checks.
+          P6_UPDATES_URL: ${{ vars.P6U_URL }}
           # Optional: Windows code signing / updater signing keys go here as secrets.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}

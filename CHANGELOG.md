@@ -13,6 +13,10 @@ Phase 12 (views), in progress.
 - **Dual pane**: Ctrl+\ (or the toolbar button) shows two file lists side by side; "one above the other" is in the palette. Each pane has its own folder, selection and back/forward history, and the second pane opens where it was last time. The active pane is marked, and the address bar, folder tree and status bar follow it. F6 moves between them.
   - **Alt+F5 / Alt+F6** copy or move the selection to the other pane (also in the right-click menu). Dragging onto the other pane's empty space copies or moves into its folder.
   - **Compare panes** (Ctrl+Shift+\): marks items that are only on one side, newer, older or a different size, and selects what is missing or newer, so Alt+F5 copies just that across.
+- **Update notices** (docs/07-UPDATES.md). When a new version is out, P6 says so once ("What's new", "Later", "Skip this version") and shows "Update available" in the status bar. It never updates by itself.
+  - **Settings → Software updates** lists every newer version with its notes (New, Improved, Fixed, Security), marks the latest **Recommended**, and lets you pick any version to download. Stable or Beta channel; checking can be turned off.
+  - P6 sends only its version, the system (Windows or Linux) and the channel, at most once a day. Downloads open only from the project's GitHub releases.
+- **Release service** (`server/`): a small Rust service (axum + SQLite, Docker) that keeps every release's notes. Publishing a GitHub release sends that version's CHANGELOG section to it; the app and the website's Releases page read from it. Deployed to the server by GitHub Actions.
 - **Sessions**: save the open tabs under a name and open them again later (palette: "Save tabs as session…", "Open saved session…").
 
 ### Changed
