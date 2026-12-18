@@ -8,7 +8,7 @@ export type IconStyle = 'line' | 'filled';
 export type Density = 'compact' | 'comfortable';
 export type ViewMode = 'details' | 'tiles' | 'icons' | 'photos';
 /** A Details column, and what the list can sort by (A11.4). */
-export type ColKey = 'name' | 'modified' | 'type' | 'size' | 'created' | 'folder' | 'tags' | 'dims' | 'duration' | 'taken' | 'author' | 'title' | 'album' | 'camera';
+export type ColKey = 'name' | 'modified' | 'type' | 'size' | 'created' | 'folder' | 'tags' | 'dims' | 'duration' | 'taken' | 'author' | 'title' | 'album' | 'camera' | 'git';
 export type SortKey = ColKey;
 export type GroupKey = 'none' | 'type' | 'kind' | 'modified' | 'size' | 'name';
 export interface SortRule {
@@ -90,6 +90,14 @@ export interface Settings {
   updateSkip: string;
   /** The version the notice was last shown for, so it shows once. */
   updateNotified: string;
+  /** Your own shortcuts: palette command id → keys, e.g. "Ctrl+Alt+G" (A14.6). */
+  keys: Record<string, string>;
+  /** Address-bar folder aliases: name → folder (A14.10). */
+  aliases: Record<string, string>;
+  /** Some custom action wants a toolbar button (A14.8). */
+  actionButtons: boolean;
+  /** Rules organiser (A14.9). */
+  rules: { query: string; action: 'move' | 'rename' | 'recycle'; target: string }[];
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -135,6 +143,10 @@ export const DEFAULT_SETTINGS: Settings = {
   updateChannel: 'stable',
   updateSkip: '',
   updateNotified: '',
+  keys: {},
+  aliases: {},
+  actionButtons: false,
+  rules: [],
 };
 
 const SETTINGS_KEY = 'p6.settings.v1';

@@ -28,12 +28,15 @@ import { GROUPS } from './columns';
 import { toast } from './dialogs';
 import { comparePanes, sameFolderInOther, swapPanes, toggleDual, toOtherPane } from './dual';
 import { openInEditor, preferredEditor } from './editors';
-import { compressPaths, extractArchive, extractTo, isArchive } from './jobs';
+import { compressPaths, extractArchive, extractTo } from './arcjobs';
+import { isArchive } from './jobs';
 import { indexMenuItem } from './indexstate';
 import type { ListApi } from './list';
 import type { Cmd } from './palette';
 import { shelf } from './shelfstate';
-import { cwd, settings, updateSettings, viewState, type ColKey, type GroupKey, type ViewMode } from './store';
+import { gitOf } from './gitmark';
+import { actionCmds } from './custom';
+import { activePane, cwd, settings, updateSettings, viewState, type ColKey, type GroupKey, type ViewMode } from './store';
 import { closeOtherTabs, closeTab, newTab, reopenClosedTab, togglePinTab } from './tabs';
 import { togglePin } from './tree';
 import { makeDefaultView, resetFolderView } from './views';
@@ -63,8 +66,24 @@ export interface Ctx {
   tagSel: () => void;
 }
 
+/** A command's id for Settings → Shortcuts. */
+export const cmdId = (c: Cmd): string => c.id ?? c.label;
+
+/** Run the command `id` (your own key, A14.6). */
+export const runCommand = async (id: string, c: Ctx): Promise<void> => {
+  if (id.startsWith('action:')) await import('./custom').then((m) => m.loadActions());
+  const cmd = commandList(c).find((x) => cmdId(x) === id);
+  if (cmd) cmd.run();
+  else toast('That shortcut’s command is not available here.');
+};
+
 /** Everything the palette can run: built when it opens, so labels reflect the current state. */
 export const commandList = (c: Ctx): Cmd[] => {
+  const mine = settings.get().keys;
+  return baseList(c).map((x) => (mine[cmdId(x)] ? { ...x, keys: mine[cmdId(x)] } : x));
+};
+
+const baseList = (c: Ctx): Cmd[] => {
   const { batchRename, palette, editCrumbs, rp, isWindows, openTerminal, toggleTerminal, openSettings, organiser, showShortcuts, sortingHistory, VIEWS, setView, SORTS, sortBy, reverseSort, groupBy, activeList, folderSizes, shelfAdd, shelfToggle, tagSel } = c;
   const dir = cwd.get();
   const sel = selectedEntries();
@@ -87,7 +106,7 @@ export const commandList = (c: Ctx): Cmd[] => {
     { label: 'Paste', keys: 'Ctrl+V', run: () => void paste() },
     { label: 'Select all', keys: 'Ctrl+A', run: selectAll },
     { label: 'Filter this folder', keys: '/ or Ctrl+Shift+F', run: () => ui.filter() },
-    { label: sel.length > 1 ? `Rename ${sel.length} items…` : 'Rename', keys: 'F2', run: () => (sel.length > 1 ? batchRename() : one && ui.startRename(one.path)) },
+    { id: 'rename', label: sel.length > 1 ? `Rename ${sel.length} items…` : 'Rename', keys: 'F2', run: () => (sel.length > 1 ? batchRename() : one && ui.startRename(one.path)) },
     { label: 'Undo last change', keys: 'Ctrl+Z', run: () => void undoLast() },
     { label: 'Redo', keys: 'Ctrl+Y', run: () => void undoRedo(true) },
     { label: 'History (undo / redo changes)…', run: () => showHistory(sortingHistory) },
@@ -96,7 +115,7 @@ export const commandList = (c: Ctx): Cmd[] => {
     { label: 'Copy path', keys: 'Ctrl+Shift+C', run: () => void copyPaths() },
     { label: 'Copy name', run: () => void copyNames() },
     { label: 'Add selection to Shelf', keys: 'Ctrl+Shift+S', run: shelfAdd },
-    { label: `Shelf (${shelf.get().length})`, keys: 'Ctrl+Alt+S', run: shelfToggle },
+    { id: 'shelf', label: `Shelf (${shelf.get().length})`, keys: 'Ctrl+Alt+S', run: shelfToggle },
     { label: 'Compress selection to ZIP', run: () => void compressPaths(sel.map((e) => e.path)) },
     { label: 'Compress selection to… (ZIP, 7z, tar.zst)', run: () => void import('./arcjobs').then((m) => m.compressAs(sel.map((e) => e.path))) },
     { label: 'Compare two files (the selection, or one in each pane)', keys: 'Ctrl+Shift+D', run: () => void import('./actions').then((m) => m.compareSelected()) },
@@ -107,9 +126,9 @@ export const commandList = (c: Ctx): Cmd[] => {
         ]
       : []),
     ...(one?.is_dir ? [{ label: 'Open in new tab', run: () => newTab(one.path, false) }] : []),
-    indexMenuItem(one?.is_dir ? one.path : dir),
+    { id: 'index-folder', ...indexMenuItem(one?.is_dir ? one.path : dir) },
     { label: 'Properties (folder size)', keys: 'Alt+Enter', run: () => void properties(one?.path ?? dir) },
-    { label: isWindows() ? 'Show in Explorer' : 'Show in system file manager', run: () => void reveal(one?.path ?? dir) },
+    { id: 'reveal', label: isWindows() ? 'Show in Explorer' : 'Show in system file manager', run: () => void reveal(one?.path ?? dir) },
     { label: 'Tags… (tag the selection)', keys: 'Ctrl+G', run: tagSel },
     {
       label: 'New smart folder (saved search)…',
@@ -121,8 +140,8 @@ export const commandList = (c: Ctx): Cmd[] => {
     { label: 'Pin or unpin folder', keys: 'Ctrl+D', run: () => togglePin(one?.is_dir ? one.path : dir) },
     { label: 'Show or hide the terminal', keys: 'Ctrl+`', run: () => toggleTerminal(dir) },
     { label: 'Open in Terminal', run: () => terminalHere(dir) },
-    { label: `Launch AI CLI here (${s.aiCli})`, run: () => void openTerminal(dir, undefined, s.aiCli) },
-    ...(ed ? [{ label: `Open folder in ${ed.name}`, keys: 'Ctrl+Shift+E', run: () => openInEditor(ed.id, dir) }] : []),
+    { id: 'ai-cli', label: `Launch AI CLI here (${s.aiCli})`, run: () => void openTerminal(dir, undefined, s.aiCli) },
+    ...(ed ? [{ id: 'editor', label: `Open folder in ${ed.name}`, keys: 'Ctrl+Shift+E', run: () => openInEditor(ed.id, dir) }] : []),
     { label: 'New tab', keys: 'Ctrl+T', run: () => newTab(dir) },
     { label: 'Close tab', keys: 'Ctrl+W', run: () => closeTab() },
     { label: 'Reopen closed tab', keys: 'Ctrl+Shift+T', run: reopenClosedTab },
@@ -130,13 +149,13 @@ export const commandList = (c: Ctx): Cmd[] => {
     { label: 'Close other tabs', run: () => closeOtherTabs() },
     { label: 'Save tabs as session…', run: () => void import('./sessions').then((m) => m.saveSession()) },
     { label: 'Open saved session…', run: () => void import('./sessions').then((m) => m.openSession()) },
-    { label: s.dual ? 'Single pane' : 'Dual pane (two lists side by side)', keys: 'Ctrl+\\', run: () => void toggleDual() },
+    { id: 'dual', label: s.dual ? 'Single pane' : 'Dual pane (two lists side by side)', keys: 'Ctrl+\\', run: () => void toggleDual() },
     { label: 'Compare panes (mark missing and newer files)', keys: 'Ctrl+Shift+\\', run: () => void comparePanes() },
     { label: 'Copy selection to the other pane', keys: 'Alt+F5', run: () => toOtherPane(false) },
     { label: 'Move selection to the other pane', keys: 'Alt+F6', run: () => toOtherPane(true) },
     { label: 'Show this folder in the other pane', run: sameFolderInOther },
     ...(s.dual ? [{ label: 'Swap panes', run: () => void swapPanes() }] : []),
-    { label: s.dualStacked ? 'Dual pane: side by side' : 'Dual pane: one above the other', run: () => updateSettings({ dual: true, dualStacked: !s.dualStacked }) },
+    { id: 'dual-layout', label: s.dualStacked ? 'Dual pane: side by side' : 'Dual pane: one above the other', run: () => updateSettings({ dual: true, dualStacked: !s.dualStacked }) },
     { label: 'New window', keys: 'Ctrl+N', run: () => void api.windowNew(dir).catch((er) => toast(errText(er), 'error')) },
     ...VIEWS.map(([v, label, , keys]) => ({ label: `View: ${label.toLowerCase()}`, keys, run: () => setView(v) })),
     ...SORTS.map(([k, label]) => ({ label: `Sort by ${label}`, run: () => sortBy(k) })),
@@ -148,13 +167,27 @@ export const commandList = (c: Ctx): Cmd[] => {
     { label: 'Calculate folder sizes', keys: 'Ctrl+Shift+B', run: folderSizes },
     { label: 'Make this the default view', run: makeDefaultView },
     { label: "Reset this folder's view", run: resetFolderView },
-    { label: s.showHidden ? 'Hide hidden files' : 'Show hidden files', run: () => (updateSettings({ showHidden: !s.showHidden }), void refresh()) },
-    { label: s.rightOpen ? 'Hide right panel' : 'Show right panel', run: () => updateSettings({ rightOpen: !s.rightOpen }) },
+    { id: 'hidden', label: s.showHidden ? 'Hide hidden files' : 'Show hidden files', run: () => (updateSettings({ showHidden: !s.showHidden }), void refresh()) },
+    { id: 'right-panel', label: s.rightOpen ? 'Hide right panel' : 'Show right panel', run: () => updateSettings({ rightOpen: !s.rightOpen }) },
     { label: 'Index panel', keys: 'Alt+1', run: panel('index') },
     { label: 'Search panel', keys: 'Alt+2', run: panel('search') },
     { label: 'Chat', keys: 'Alt+3', run: panel('chat') },
     { label: 'Sort this folder into library…', run: () => void organiser().then((m) => m.sortFolder(dir)) },
     { label: 'Move history (undo sorting)…', run: () => void organiser().then((m) => m.moveHistory()) },
+    { label: 'Disk usage…', run: () => void import('./diskuse').then((m) => m.openDiskUsage(one?.is_dir ? one.path : dir)) },
+    { label: 'Find duplicates…', run: () => void import('./dupesui').then((m) => m.openDupes(one?.is_dir ? one.path : dir)) },
+    { label: 'Sync folders… (compare two folders)', run: () => void import('./syncui').then((m) => m.openSync()) },
+    { label: 'Rules organiser…', run: () => void import('./rulesui').then((m) => m.openRules()) },
+    ...(gitOf[activePane.get()]
+      ? [
+          { label: 'Git: Commit…', run: () => void import('./gitstate').then((m) => m.commitDialog()) },
+          { label: 'Git: Pull', run: () => void import('./gitstate').then((m) => m.remote('pull')) },
+          { label: 'Git: Push', run: () => void import('./gitstate').then((m) => m.remote('push')) },
+          { label: 'Git: Fetch', run: () => void import('./gitstate').then((m) => m.remote('fetch')) },
+          { label: 'Git: Compare with the last commit', run: () => void import('./gitstate').then((m) => m.compareHead(one ?? undefined)) },
+        ]
+      : []),
+    ...actionCmds(),
     { label: 'Settings', keys: 'Ctrl+,', run: () => openSettings() },
     { label: 'Keyboard shortcuts', keys: 'F1', run: () => void showShortcuts() },
   ];

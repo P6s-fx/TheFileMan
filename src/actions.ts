@@ -1,17 +1,17 @@
 // File and navigation actions shared by the toolbar, context menus and keyboard.
 import { api, errText, type Entry } from './api';
-import { confirmDialog, modal, sticky, toast } from './dialogs';
+import { confirmDialog, sticky, toast } from './dialogs';
 import { extOf, viewKind, type OpenHow } from './filetypes';
-import { baseName, h, parentOf, samePath } from './dom';
+import { baseName, parentOf, samePath } from './dom';
 import { addRecent } from './recent';
 import { isSmart, smartEntries } from './smart';
 import { archiveOf, canChange, insideArchive, isArchiveName, noteArchive } from './archives';
-import { activePane, clipboard, cwd, entries, history, osClip, panes, selection, settings, updateSettings, type PaneId, type ViewMode } from './store';
+import { activePane, clipboard, cwd, entries, history, osClip, panes, selection, settings, type PaneId, type ViewMode } from './store';
 
 /** Hooks filled in by UI modules (avoids import cycles). */
 export const ui = {
   startRename: (_path: string): void => {},
-  openTerminal: (_dir: string): void => {},
+  openTerminal: (_dir: string, _run?: string): void => {},
   revealInTree: (_dir: string): void => {},
   focusList: (): void => {},
   getScroll: (): number => 0,
@@ -26,6 +26,8 @@ export const ui = {
   batchRename: (): void => {},
   /** Show a file in the built-in viewer (main.ts). */
   view: async (_path: string): Promise<void> => {},
+  /** What the palette's commands need (main.ts); Settings → Shortcuts lists them. */
+  commandCtx: (): unknown => null,
 };
 
 /** Per pane: the newest folder load, so an older, slower one is dropped. */
@@ -121,42 +123,12 @@ export const goUp = (): void => {
   if (p) void navigate(p);
 };
 
-const isWindowsUA = navigator.userAgent.includes('Windows');
-
 /** The configured way to open a file: per-extension rule, else by whether P6 can show it. */
 export const howToOpen = (name: string): OpenHow => {
   const s = settings.get();
   const rule = s.openRules[extOf(name)];
   if (rule) return rule;
   return viewKind(name, true, true) ? s.openSupported : s.openOther;
-};
-
-/** "How do you want to open this?" with an optional "always" for the extension. */
-const askOpen = async (path: string): Promise<OpenHow | 'choose' | ''> => {
-  const name = baseName(path);
-  const ext = extOf(name);
-  const viewable = !!viewKind(name, true, true);
-  const always = h('input', { type: 'checkbox' });
-  const body = h(
-    'div',
-    { class: 'ask-open' },
-    h('p', { text: viewable ? `How do you want to open "${name}"?` : `P6 can't show "${name}" itself. Open it in another app?` }),
-    ext ? h('label', { class: 'ix-check' }, always, h('span', { text: `Always do this for .${ext} files (change it in Settings → Opening files)` })) : null,
-  );
-  const v = await modal({
-    title: 'Open file',
-    body,
-    buttons: [
-      { label: 'Cancel', value: '' },
-      ...(isWindowsUA ? [{ label: 'Choose app…', value: 'choose' }] : []),
-      ...(viewable ? [{ label: 'Open in P6', value: 'viewer' }] : []),
-      { label: 'Open in default app', value: 'system', primary: true },
-    ],
-  });
-  if (ext && always.checked && (v === 'viewer' || v === 'system')) {
-    updateSettings({ openRules: { ...settings.get().openRules, [ext]: v } });
-  }
-  return v as OpenHow | 'choose' | '';
 };
 
 export const openInDefaultApp = async (path: string): Promise<void> => {
@@ -182,7 +154,7 @@ export const openEntry = async (e: Pick<Entry, 'path' | 'is_dir'>, how?: OpenHow
   }
   if (asFolder) return void (await navigate(e.path));
   let mode: OpenHow | 'choose' | '' = how ?? howToOpen(name);
-  if (mode === 'ask') mode = await askOpen(e.path);
+  if (mode === 'ask') mode = await import('./askopen').then((m) => m.askOpen(e.path));
   if (mode) addRecent(e.path);
   if (mode === 'viewer') return ui.view(e.path);
   if (mode === 'system') return openInDefaultApp(e.path);
@@ -316,7 +288,7 @@ export const moveOrCopy = async (paths: string[], dest: string, isMove: boolean)
   try {
     if (intoArchive) await import('./arcjobs').then((m) => m.changeArchive('add', paths, dest));
     else if (fromArchive) await import('./arcjobs').then((m) => m.copyOutOfArchive(paths, dest));
-    else await import('./jobs').then((m) => m.startTransfer(paths, dest, isMove));
+    else await import('./arcjobs').then((m) => m.startTransfer(paths, dest, isMove));
   } finally {
     working = false;
   }

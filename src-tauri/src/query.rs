@@ -156,6 +156,11 @@ impl Query {
         parts.join(" ")
     }
 
+    /// Every clause holds for `s` (words and filters alike).
+    pub fn matches(&self, s: &Subject) -> bool {
+        self.clauses.iter().all(|c| c.iter().any(|t| self.term_matches(t, s).is_some()))
+    }
+
     /// For a document hit: every clause that holds a filter must match, and no
     /// negated word may appear in the name. Word-only clauses were already
     /// answered by the document index.
@@ -318,6 +323,7 @@ fn term(tok: &str, now: DateTime<Local>) -> Pred {
         "size" => parse_size_filter(val).map(|(a, b)| Pred::Size(a, b)),
         "modified" | "date" | "dm" | "changed" => parse_date_filter(val, now).map(|(a, b)| Pred::Modified(a, b)),
         "tag" | "tags" if !val.is_empty() => Some(Pred::Tag(val.to_string())),
+        "age" => parse_age(val, now).map(|(a, b)| Pred::Modified(a, b)),
         _ => None,
     };
     parsed.unwrap_or_else(word)
@@ -416,6 +422,29 @@ fn period(v: &str, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
     })
 }
 
+/// `age:>30d` (older than 30 days), `age:<2w` (newer than 2 weeks); units
+/// h, d, w, m (30 days), y (365 days). Rules use it (A14.9).
+fn parse_age(v: &str, now: DateTime<Local>) -> Option<(i64, i64)> {
+    let (older, rest) = match v.as_bytes().first()? {
+        b'>' => (true, &v[1..]),
+        b'<' => (false, &v[1..]),
+        _ => (true, v),
+    };
+    let rest = rest.trim_start_matches('=');
+    let split = rest.find(|c: char| !c.is_ascii_digit())?;
+    let n: i64 = rest[..split].parse().ok()?;
+    let hours = match &rest[split..] {
+        "h" | "hour" | "hours" => 1,
+        "d" | "day" | "days" => 24,
+        "w" | "week" | "weeks" => 24 * 7,
+        "m" | "month" | "months" => 24 * 30,
+        "y" | "year" | "years" => 24 * 365,
+        _ => return None,
+    };
+    let edge = now.timestamp_millis().checked_sub(n.checked_mul(hours * 3_600_000)?)?;
+    Some(if older { (i64::MIN, edge) } else { (edge, i64::MAX) })
+}
+
 fn parse_date_filter(v: &str, now: DateTime<Local>) -> Option<(i64, i64)> {
     let today = now.date_naive();
     if let Some((a, b)) = v.split_once("..") {
@@ -457,6 +486,19 @@ mod tests {
     }
     fn day(y: i32, m: u32, d: u32) -> i64 {
         ms(NaiveDate::from_ymd_opt(y, m, d).unwrap())
+    }
+
+    #[test]
+    fn age_filter() {
+        let n = now().timestamp_millis();
+        let day = 86_400_000;
+        let old = q("age:>30d");
+        assert!(matches(&old, &subj("a.txt", "a.txt", 1, n - 31 * day)));
+        assert!(!matches(&old, &subj("a.txt", "a.txt", 1, n - 29 * day)));
+        let new = q("age:<2w");
+        assert!(matches(&new, &subj("a.txt", "a.txt", 1, n - 13 * day)));
+        assert!(!matches(&new, &subj("a.txt", "a.txt", 1, n - 15 * day)));
+        assert!(matches!(q("age:soon").clauses[0][0].pred, Pred::Word(_)));
     }
 
     #[test]

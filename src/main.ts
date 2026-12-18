@@ -24,17 +24,17 @@ import {
   undoRedo,
 } from './actions';
 import { toast } from './dialogs';
-import { clear, formatSize, h, on, parentOf, samePath, sep } from './dom';
+import { clear, comboOf, formatSize, h, on, parentOf, samePath, sep } from './dom';
 import { icon } from './icons';
 import { isDraggingOut, listFolderAt, listOf, onListContext, viewEntries } from './list';
 import { buildPanes, comparePanes, openSecond, toggleDual, toOtherPane } from './dual';
-import { buildJobs, resumeTransfer } from './jobs';
-import { closeMenu, openMenu } from './menu';
+import { buildJobs } from './jobs';
+import { closeMenu } from './menu';
 import { buildRightPanel } from './rightpanel';
 import { indexProgress, indexStatus, watchIndex } from './indexstate';
 import { activePane, clipboard, cwd, entries, history, panes, selection, settings, updateSettings, viewState, type ColKey, type GroupKey, type PaneId, type ViewMode } from './store';
-import { hasOwnView, initViews, makeDefaultView, resetFolderView, setViewState } from './views';
-import { GROUPS } from './columns';
+import { initViews, setViewState } from './views';
+import { watchGit } from './gitmark';
 import { countFolderSizes, dropFolderSizes, initFolderSizes } from './meta';
 import { addToShelf, shelf } from './shelfstate';
 import { onDragDrop, win } from './win';
@@ -149,7 +149,8 @@ const buildCrumbs = (): HTMLElement => {
     if (e.key === 'Enter') {
       const v = input.value.trim().replace(/^"|"$/g, '');
       stopEdit();
-      if (v) void navigate(v);
+      // @alias, %VAR% / $VAR / ~, >command (A14.10).
+      if (v) void (/^[@>~]|[%$]/.test(v) ? import('./addr').then((m) => m.go(v)) : navigate(v));
       ui.focusList();
     } else if (e.key === 'Escape') {
       stopEdit();
@@ -246,24 +247,7 @@ const tagSel = (paths = selectedEntries().map((e) => e.path)): void => {
   if (insideArchive(paths[0])) return toast('Items inside an archive can’t be tagged. Extract them first.');
   void tagUi().then((m) => m.tagDialog(paths));
 };
-const viewMenu = (x: number, y: number): void => {
-  const v = viewState.get();
-  const lead = v.sort[0];
-  const mark = (on_: boolean, label: string): string => `${on_ ? '✓' : ' '}  ${label}`;
-  openMenu(x, y, [
-    ...VIEWS.map(([m, label, , keys]) => ({ label: mark(v.view === m, label), keys, run: () => setView(m) })),
-    'sep',
-    ...SORTS.slice(0, 4).map(([k, label]) => ({ label: mark(lead?.key === k, `Sort by ${label}`), run: () => sortBy(k) })),
-    { label: mark(!!lead && !lead.asc, 'Descending'), run: reverseSort },
-    'sep',
-    ...GROUPS.map(([g, label]) => ({ label: mark(v.group === g, g === 'none' ? 'No groups' : `Group by ${label.toLowerCase()}`), run: () => groupBy(g) })),
-    'sep',
-    ...(v.view === 'details' ? [{ label: 'Columns…', run: () => activeList()?.chooseColumns() }] : []),
-    { label: 'Calculate folder sizes', keys: 'Ctrl+Shift+B', run: folderSizes },
-    { label: 'Make this the default view', run: makeDefaultView },
-    ...(hasOwnView(cwd.get()) ? [{ label: "Reset this folder's view", run: resetFolderView }] : []),
-  ]);
-};
+const viewMenu = (x: number, y: number): void => void menus().then((m) => m.viewMenu(paletteCtx(), x, y));
 
 /** Smart folders follow the index and tags: re-run a shown one at most every 2 s. */
 const refreshSmartPanes = (): void => {
@@ -415,9 +399,23 @@ const isTyping = (): boolean => {
   return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable || !!el.closest('.terminal'));
 };
 
+/** Your own keys (Settings → Shortcuts, A14.6) come before the built-in ones. */
+const userKey = (e: KeyboardEvent): boolean => {
+  const map = settings.get().keys;
+  const c = e.repeat ? '' : comboOf(e);
+  const id = c && Object.keys(map).find((k) => map[k] === c);
+  // Plain keys stay with text boxes; dialogs keep their keys.
+  if (!id || (isTyping() && !/Ctrl|Alt|^F\d/.test(c)) || document.querySelector('.overlay')) return false;
+  e.preventDefault();
+  e.stopPropagation();
+  void import('./commands').then((m) => m.runCommand(id, paletteCtx()));
+  return true;
+};
+
 const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
   editCrumbs = () => crumbs.edit?.();
   on(window, 'keydown', (e) => {
+    if (userKey(e)) return;
     const ctrl = e.ctrlKey || e.metaKey;
     const k = e.key;
     // Work everywhere, including the terminal:
@@ -556,6 +554,7 @@ const start = async (): Promise<void> => {
   paintViewBtn();
   viewState.sub(paintViewBtn);
   ui.setView = setView;
+  ui.commandCtx = paletteCtx;
   ui.batchRename = batchRename;
   const toolbar = h(
     'header',
@@ -609,13 +608,15 @@ const start = async (): Promise<void> => {
     }
   };
   watchIndex();
+  watchGit();
+  if (settings.get().actionButtons) void import('./custom').then((m) => m.loadActions());
   initTags();
   initViews();
   refreshSmartPanes();
   initFolderSizes();
   rp = buildRightPanel(right);
   termHost = bottom;
-  ui.openTerminal = (dir) => void openTerminal(dir);
+  ui.openTerminal = (dir, run) => void openTerminal(dir, undefined, run);
   // Shells do not survive a restart: never come back to an open, empty panel.
   if (settings.get().terminalOpen) updateSettings({ terminalOpen: false });
   onListContext(listMenu);
@@ -660,7 +661,7 @@ const start = async (): Promise<void> => {
   // Copies or moves a crash stopped: offer to finish them (first window only).
   if (win.label === 'main')
     void api.xferInterrupted().then((l) => {
-      if (l.length) void import('./transfer').then((m) => m.offerResume((id) => void resumeTransfer(id)));
+      if (l.length) void import('./transfer').then((m) => m.offerResume((id) => void import('./arcjobs').then((a) => a.resumeTransfer(id))));
     }, () => {});
 };
 

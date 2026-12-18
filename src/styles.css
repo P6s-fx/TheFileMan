@@ -3465,3 +3465,403 @@ kbd {
   list-style: none;
   margin-left: -1.3em;
 }
+
+/* ── Power tools (Phase 15) ───────────────────────────────────────────── */
+.tool .v-actions .muted {
+  margin-right: 6px;
+}
+.tool-body {
+  overflow: hidden;
+}
+.tool .grow {
+  flex: 1;
+}
+/* Disk usage */
+.du-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.du-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.du-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.du-main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(340px, 42%);
+}
+.du-map {
+  position: relative;
+  overflow: hidden;
+  margin: 8px;
+}
+.du-cell {
+  position: absolute;
+  overflow: hidden;
+  padding: 3px 5px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--du-c, var(--fg-faint)) 34%, var(--bg-panel));
+  font-size: calc(var(--fs) - 1px);
+  line-height: 1.25;
+  cursor: default;
+}
+.du-cell:hover {
+  background: color-mix(in srgb, var(--du-c, var(--fg-faint)) 50%, var(--bg-panel));
+}
+.du-cell.sel {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.du-name,
+.du-size {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.du-size {
+  color: var(--fg-dim);
+}
+.du-dir { --du-c: var(--tag-blue); }
+.du-img { --du-c: var(--tag-green); }
+.du-vid { --du-c: var(--tag-purple); }
+.du-aud { --du-c: var(--tag-pink); }
+.du-arc { --du-c: var(--tag-orange); }
+.du-doc { --du-c: var(--tag-yellow); }
+.du-app { --du-c: var(--tag-red); }
+.du-file,
+.du-rest { --du-c: var(--tag-grey); }
+.du-list {
+  overflow: auto;
+  border-left: 1px solid var(--border);
+  outline: none;
+  padding: 4px 0;
+}
+.du-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) 48px 66px 44px;
+  gap: 6px;
+  align-items: center;
+  padding: 0 10px;
+  height: var(--row);
+  white-space: nowrap;
+}
+.du-row:hover {
+  background: var(--bg-hover);
+}
+.du-row[aria-selected='true'] {
+  background: var(--sel-bg, var(--bg-hover));
+}
+.du-list:focus-visible .du-row[aria-selected='true'] {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.du-rn {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.du-rb {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-elev);
+  overflow: hidden;
+}
+.du-bar {
+  display: block;
+  height: 100%;
+  background: color-mix(in srgb, var(--du-c, var(--fg-faint)) 70%, transparent);
+}
+.du-rs,
+.du-rp {
+  text-align: right;
+  color: var(--fg-dim);
+  font-variant-numeric: tabular-nums;
+}
+/* Duplicates */
+.dupes-bar {
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+.dupes-group {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.dupes-head {
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.dupes-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) 150px auto;
+  gap: 8px;
+  align-items: center;
+  padding: 1px 0;
+}
+.dupes-path {
+  color: var(--fg-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.dupes-name {
+  white-space: nowrap;
+}
+.dupes-date {
+  color: var(--fg-dim);
+}
+/* Sync and rules */
+.sync-form,
+.rules-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.sync-field {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.sync-dirs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.sync-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sync-go,
+.rules-go {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: flex-end;
+}
+.rules-go {
+  justify-content: flex-start;
+}
+.sync-result,
+.rules-result {
+  flex: 1;
+  min-height: 0;
+}
+.sync-line {
+  display: grid;
+  grid-template-columns: auto 64px 56px minmax(0, 1fr) minmax(0, auto) 72px;
+  gap: 8px;
+  align-items: center;
+  padding: 2px 12px;
+  white-space: nowrap;
+}
+.rules-result .sync-line {
+  grid-template-columns: auto 64px minmax(0, 1fr) 16px minmax(0, 1fr) auto;
+}
+.sync-line:hover {
+  background: var(--bg-hover);
+}
+.sync-rel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sync-why,
+.sync-size,
+.sync-arrow {
+  color: var(--fg-dim);
+}
+.sync-size {
+  text-align: right;
+}
+.sync-op {
+  font-weight: 600;
+}
+.sync-recycle .sync-op,
+.rules-recycle .sync-op {
+  color: var(--danger);
+}
+.sync-skip {
+  color: var(--fg-dim);
+}
+.rules-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1.4fr) 140px minmax(0, 1fr) auto auto;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+.rules-n {
+  color: var(--fg-dim);
+  text-align: right;
+}
+/* Git */
+.git-btn {
+  flex: none;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  color: var(--fg-dim);
+  font: inherit;
+  white-space: nowrap;
+}
+.git-btn:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.git-commit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(560px, 80vw);
+}
+.git-msg {
+  resize: vertical;
+  font-family: var(--font);
+}
+.git-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.git-files {
+  max-height: 40vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 4px 0;
+}
+.git-file {
+  display: grid;
+  grid-template-columns: auto 18px minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+  padding: 1px 8px;
+}
+.git-code {
+  font-family: var(--mono);
+  font-weight: 600;
+  text-align: center;
+}
+.git-m,
+.git-r { color: var(--tag-yellow); }
+.git-a,
+.git-u { color: var(--ok); }
+.git-d { color: var(--danger); }
+.git-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.c-git {
+  color: var(--fg-dim);
+}
+/* Settings: search, shortcuts, custom actions, aliases */
+.set-find {
+  flex: none;
+  margin-bottom: 6px;
+}
+.set-tabs {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+.keys-list {
+  margin-top: 8px;
+}
+.keys-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 140px auto auto;
+  gap: 6px;
+  align-items: center;
+  padding: 2px 0;
+  border-bottom: 1px solid var(--border);
+}
+.keys-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.keys-key {
+  font-family: var(--mono);
+  color: var(--fg-dim);
+  font-size: calc(var(--fs) - 1px);
+}
+.keys-key.own {
+  color: var(--accent);
+}
+.keys-row .btn,
+.act-row .btn,
+.alias-row .btn {
+  height: 24px;
+  padding: 0 8px;
+}
+.act-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) auto;
+  gap: 6px 8px;
+  align-items: center;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.act-row > input:last-child {
+  grid-column: 2 / 4;
+}
+.act-label {
+  color: var(--fg-dim);
+  font-size: 12px;
+}
+.alias-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 260px;
+}
+.alias-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.alias-name {
+  font-family: var(--mono);
+}
+.alias-dir {
+  color: var(--fg-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.custom-bar {
+  display: flex;
+  gap: 2px;
+  flex: none;
+}
+.custom-btn {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  width: auto;
+  gap: 4px;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+.act-row > .btn {
+  justify-self: start;
+}

@@ -7,13 +7,17 @@ mod archive;
 mod clip;
 mod content;
 mod dragout;
+mod du;
+mod dupes;
 mod editors;
 mod extract;
 mod fsops;
+mod git;
 mod hash;
 mod indexer;
 mod iso;
 mod jobs;
+mod launch;
 mod lockers;
 mod mcp;
 mod meta;
@@ -25,7 +29,9 @@ mod organise;
 mod preview;
 mod pty;
 mod query;
+mod rules;
 mod semantic;
+mod sync;
 mod tags;
 mod thumbs;
 mod undo;
@@ -64,6 +70,219 @@ fn abs_all(paths: &[String]) -> Res<()> {
 /// Run blocking file-system work off the async runtime.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+}
+
+// ── Power tools (Phase 15, docs/02-FEATURES.md A14) ─────────────────────────
+
+#[derive(serde::Serialize)]
+struct GitHere {
+    root: String,
+    branch: String,
+    upstream: Option<String>,
+    ahead: u32,
+    behind: u32,
+    changed: u32,
+    /// Name in this folder → state letter ("" = this folder itself).
+    states: std::collections::HashMap<String, char>,
+}
+
+/// Git status for a folder: None outside a repository or without Git.
+#[tauri::command]
+async fn git_here(dir: String, fresh: Option<bool>) -> Res<Option<GitHere>> {
+    let dir = std::path::PathBuf::from(abs(&dir)?);
+    blocking(move || {
+        let Ok(Some(st)) = git::status(&dir, fresh.unwrap_or(false)) else { return Ok(None) };
+        let states = git::states_in(&st, &dir);
+        Ok(Some(GitHere { root: st.root, branch: st.branch, upstream: st.upstream, ahead: st.ahead, behind: st.behind, changed: st.changed, states }))
+    })
+    .await
+}
+
+/// What a commit could include (ignored files left out).
+#[tauri::command]
+async fn git_changes(dir: String) -> Res<Vec<git::Change>> {
+    let dir = std::path::PathBuf::from(abs(&dir)?);
+    blocking(move || {
+        let st = git::status(&dir, true)?.ok_or("This folder is not in a Git repository.")?;
+        Ok(st.changes.into_iter().filter(|c| c.code != '!').collect())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn git_commit(dir: String, message: String, files: Vec<String>) -> Res<String> {
+    let dir = std::path::PathBuf::from(abs(&dir)?);
+    if files.len() > 50_000 {
+        return Err("Too many files".into());
+    }
+    blocking(move || {
+        let root = git::root_of(&dir).ok_or("This folder is not in a Git repository.")?;
+        git::commit(&root, &message, &files)
+    })
+    .await
+}
+
+/// Pull, push or fetch as a job (Cancel stops git).
+#[tauri::command]
+fn git_remote(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, dir: String, op: String) -> Res<u32> {
+    let root = git::root_of(Path::new(abs(&dir)?)).ok_or("This folder is not in a Git repository.")?;
+    if !["pull", "push", "fetch"].contains(&op.as_str()) {
+        return Err("Unknown Git action".into());
+    }
+    Ok(jobs.inner().spawn(app, move |cancel, _| git::remote(&root, &op, cancel).map(|m| (m, None))))
+}
+
+/// The file as of the last commit, copied to a temporary file (for Compare).
+#[tauri::command]
+async fn git_head_copy(path: String) -> Res<String> {
+    let p = std::path::PathBuf::from(abs(&path)?);
+    blocking(move || {
+        let root = git::root_of(p.parent().ok_or("Bad path")?).ok_or("This file is not in a Git repository.")?;
+        let dir = indexer::data_dir().join("tmp").join("git");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let out = dir.join(format!("{:08x}-{name}", crc32fast::hash(path.as_bytes())));
+        git::show_head(&root, &p, &out)?;
+        Ok(fsops::to_string(&out))
+    })
+    .await
+}
+
+/// Count a folder's disk usage as a job; the result stays in Rust (`du_level`).
+#[tauri::command]
+fn du_scan(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, dir: String) -> Res<u32> {
+    let dir = std::path::PathBuf::from(abs(&dir)?);
+    let next = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let slot = next.clone();
+    let id = jobs.inner().spawn_ctl(app, move |c| {
+        let s = du::scan(&dir, c.cancel, &|n, b| (c.progress)(0, 0, &format!("{n} files, {}", fsops_size(b))))?;
+        let (size, files) = s.total();
+        let denied = s.denied;
+        du::keep(slot.load(std::sync::atomic::Ordering::Relaxed), s);
+        Ok((format!("Counted {files} files ({})", fsops_size(size)), None, Some(serde_json::json!({ "scan": slot.load(std::sync::atomic::Ordering::Relaxed), "denied": denied }))))
+    });
+    next.store(id, std::sync::atomic::Ordering::Relaxed);
+    Ok(id)
+}
+
+fn fsops_size(b: u64) -> String {
+    let units = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut v = b as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u < units.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 { format!("{b} bytes") } else { format!("{v:.1} {}", units[u]) }
+}
+
+#[tauri::command]
+fn du_level(scan: u32, path: String) -> Res<du::Level> {
+    let p = std::path::PathBuf::from(abs(&path)?);
+    du::with(scan, |s| s.children(&p))?.ok_or_else(|| "That folder is not in this count.".into())
+}
+
+/// An item was recycled from the disk-usage view: take it out of the count.
+#[tauri::command]
+fn du_forget(scan: u32, path: String) -> Res<()> {
+    let p = std::path::PathBuf::from(abs(&path)?);
+    du::with(scan, |s| s.remove(&p))
+}
+
+#[tauri::command]
+fn dupes_find(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, dir: String, min_size: Option<u64>) -> Res<u32> {
+    let dir = std::path::PathBuf::from(abs(&dir)?);
+    Ok(jobs.inner().spawn_ctl(app, move |c| {
+        let f = dupes::find(&dir, min_size.unwrap_or(1), c.cancel, c.progress)?;
+        let msg = if f.groups.is_empty() {
+            format!("No duplicates among {} files", f.scanned)
+        } else {
+            format!("{} groups of duplicates ({} extra)", f.groups.len(), fsops_size(f.waste))
+        };
+        Ok((msg, None, Some(serde_json::to_value(&f).map_err(|e| e.to_string())?)))
+    }))
+}
+
+#[tauri::command]
+fn sync_plan(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, left: String, right: String, options: sync::Options) -> Res<u32> {
+    let (l, r) = (std::path::PathBuf::from(abs(&left)?), std::path::PathBuf::from(abs(&right)?));
+    Ok(jobs.inner().spawn_ctl(app, move |c| {
+        (c.progress)(0, 0, "Comparing");
+        let p = sync::plan(&l, &r, options, c.cancel)?;
+        sync::keep(&p);
+        let msg = if p.lines.is_empty() { format!("The folders are in sync ({} items the same)", p.same) } else { format!("{} differences", p.lines.len()) };
+        Ok((msg, None, Some(serde_json::to_value(&p).map_err(|e| e.to_string())?)))
+    }))
+}
+
+#[tauri::command]
+fn sync_run(app: AppHandle, jobs: State<'_, Arc<jobs::Jobs>>, id: u64, skip: Vec<usize>) -> Res<u32> {
+    let plan = sync::take(id)?;
+    Ok(jobs.inner().spawn_ctl(app, move |c| {
+        let o = sync::run(&plan, &skip, c.cancel, c.progress)?;
+        let mut msg = format!("Synced: {} copied, {} recycled", o.copied, o.recycled);
+        if !o.failed.is_empty() {
+            msg = format!("{msg}; {} could not be done: {}", o.failed.len(), o.failed[0]);
+        }
+        Ok((msg, None, Some(serde_json::json!({ "left": plan.left, "right": plan.right }))))
+    }))
+}
+
+#[tauri::command]
+async fn rules_plan(idx: Idx<'_>, dir: String, deep: bool, rules: Vec<rules::Rule>) -> Res<rules::Plan> {
+    let dir = std::path::PathBuf::from(abs(&dir)?);
+    if rules.len() > 100 || rules.iter().any(|r| r.query.len() > 500 || r.target.len() > 1000) {
+        return Err("Too many or too long rules".into());
+    }
+    let idx = idx.inner().clone();
+    blocking(move || {
+        let p = rules::plan(&dir, deep, &rules, &|q| idx.tags.resolve(q))?;
+        rules::keep(&p);
+        Ok(p)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn rules_apply(id: u64, skip: Vec<usize>) -> Res<rules::Outcome> {
+    blocking(move || rules::apply(&rules::take(id)?, &skip)).await
+}
+
+#[tauri::command]
+fn actions_get() -> Vec<launch::Action> {
+    launch::load()
+}
+
+#[tauri::command]
+fn actions_set(list: Vec<launch::Action>) -> Res<Vec<launch::Action>> {
+    launch::save(list)
+}
+
+#[tauri::command]
+fn action_run(id: String, paths: Vec<String>, folder: String) -> Res<String> {
+    paths.iter().try_for_each(|p| abs(p).map(|_| ()))?;
+    launch::run(&id, &paths, &folder)
+}
+
+/// Environment variables and `~` in an address-bar path.
+#[tauri::command]
+fn expand_path(text: String) -> Res<String> {
+    if text.len() > 4096 {
+        return Err("Too long".into());
+    }
+    let s = launch::expand(&text);
+    // Variables can hold short 8.3 names (C:\Users\PARAMS~1): show the real ones.
+    // Only then: canonical paths turn a mapped drive letter into its server path.
+    if !s.contains('~') {
+        return Ok(s);
+    }
+    match std::fs::canonicalize(&s) {
+        Ok(p) => {
+            let c = fsops::to_string(&p);
+            Ok(if let Some(unc) = c.strip_prefix(r"\\?\UNC\") { format!(r"\\{unc}") } else { c.strip_prefix(r"\\?\").unwrap_or(&c).to_string() })
+        }
+        Err(_) => Ok(s),
+    }
 }
 
 // ── Files ───────────────────────────────────────────────────────────────────
@@ -1434,6 +1653,23 @@ pub fn run() {
         .manage(windows::Windows::default())
         .invoke_handler(tauri::generate_handler![
             places,
+            git_here,
+            git_changes,
+            git_commit,
+            git_remote,
+            git_head_copy,
+            du_scan,
+            du_level,
+            du_forget,
+            dupes_find,
+            sync_plan,
+            sync_run,
+            rules_plan,
+            rules_apply,
+            actions_get,
+            actions_set,
+            action_run,
+            expand_path,
             list_dir,
             list_any,
             archive_temp,

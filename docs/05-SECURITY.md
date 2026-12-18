@@ -41,6 +41,9 @@ P6 can do three risky things at once: it browses and changes files, it runs a te
   - name clashes never overwrite: the new copy gets " (2)", " (3)" and so on;
   - cross-volume moves copy first and delete the source only after the copy succeeds.
 - Symbolic links are not followed during indexing, so cycles and escapes are impossible.
+- **Batch tools** (sync, duplicate clean-up, rules organiser): the plan is built and kept in the Rust core; the page only picks lines from it by id, so it cannot add paths of its own. Every change goes through `fsops` (protected-path guard), replaced files go to the Recycle Bin first, and the whole run is one undo step.
+- **Git** is run as `git -C <repo>` with fixed arguments and no shell. It never prompts (`GIT_TERMINAL_PROMPT=0`, no askpass, SSH in batch mode), takes no optional locks, and stops after 15 s (3 min for pull, push and fetch). Commit only accepts files that Git itself reports as changed.
+- **Custom actions** are stored by the Rust core (`actions.json`); the page runs one by id only. The program must be an existing file given by its full path, it is started directly (no shell, no window), and each selected path is passed as its own argument, so names with spaces, `&` or quotes cannot inject anything.
 
 ## S4. AI agent safety
 - **Read tools** (automatic):
@@ -99,6 +102,7 @@ P6 can do three risky things at once: it browses and changes files, it runs a te
 - The terminal runs the user's own shell with the user's rights. It is a convenience feature, the same as opening Windows Terminal.
 - Only the user types into it. No AI or remote input path exists into the PTY.
 - Terminal output is never sent to the AI unless the user pastes it into chat.
+- `>command` in the address bar only types the command into a new terminal in the open folder, the same as the user typing it.
 
 ## S9. Supply chain and updates
 - `Cargo.lock` and `pnpm-lock.yaml` are committed. The `Dependency audit` workflow runs `cargo audit` and `pnpm audit --prod` every week and on any change to a lockfile, and fails if `THIRD-PARTY-NOTICES.md` is out of date. Licences are reviewed through that file (`scripts/notices.mjs` lists any that are not permissive); `cargo deny` is not set up yet.

@@ -21,6 +21,7 @@ import { activePane, clipboard, panes, settings, type ColKey, type PaneId, type 
 import { COLS, COL_ORDER, NAME_MIN, columnsWidth, comparator, fitColumns, grouper, needsMeta } from './columns';
 import { metaTick, sizeTick, wantMeta } from './meta';
 import { tagDots, tagLabel, tagTick, tagsOf } from './tagstate';
+import { gitTick } from './gitmark';
 import { setViewState } from './views';
 import { openMenu } from './menu';
 import { addToShelf } from './shelfstate';
@@ -966,6 +967,7 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
   metaTick.sub(() => (needsMeta(pv.get().sort) ? rebuildView() : render()));
   sizeTick.sub(() => (pv.get().sort.some((r) => r.key === 'size') ? rebuildView() : render()));
   tagTick.sub(() => (pv.get().sort.some((r) => r.key === 'tags') || pv.get().group !== 'none' ? rebuildView() : render()));
+  gitTick.sub(() => (pv.get().sort.some((r) => r.key === 'git') ? rebuildView() : render()));
   selection.sub(render);
   clipboard.sub(render);
   settings.sub(rebuildView);

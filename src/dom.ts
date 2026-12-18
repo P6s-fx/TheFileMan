@@ -89,3 +89,10 @@ export const isInside = (child: string, parent: string): boolean => {
   const p = parent.endsWith(s) ? parent : parent + s;
   return child.includes('\\') ? child.toLowerCase().startsWith(p.toLowerCase()) : child.startsWith(p);
 };
+
+/** A key press as Settings → Shortcuts writes it: "Ctrl+Shift+G", "F7", "Alt+ArrowUp" ("" for a bare modifier). */
+export const comboOf = (e: KeyboardEvent): string => {
+  const k = /^Key[A-Z]$/.test(e.code) ? e.code.slice(3) : /^Digit\d$/.test(e.code) ? e.code.slice(5) : e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+  if (['Control', 'Shift', 'Alt', 'Meta', 'AltGraph', 'Dead', 'Unidentified'].includes(k)) return '';
+  return [e.ctrlKey || e.metaKey ? 'Ctrl' : '', e.altKey ? 'Alt' : '', e.shiftKey ? 'Shift' : '', k].filter(Boolean).join('+');
+};
