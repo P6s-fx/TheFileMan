@@ -6,7 +6,7 @@ import { api, errText, type XferData } from './api';
 import { refresh, withGuard } from './actions';
 import { modal, toast } from './dialogs';
 import { baseName, formatSize, h, on, parentOf, samePath } from './dom';
-import { cwd, selection, settings } from './store';
+import { cwd, panes, selection, settings, type PaneId } from './store';
 
 interface Job {
   label: string;
@@ -71,9 +71,13 @@ const finish = async ({ id, ok, cancelled, message, output, data }: Done): Promi
   else toast(message, ok ? 'ok' : 'error');
   if (job?.from) {
     // A transfer: refresh where it touched, select what it made, list what failed.
-    const here = cwd.get();
-    if (job.from.some((d) => samePath(d, here)) || (data && samePath(data.dest, here))) await refresh();
-    if (data && samePath(data.dest, here) && data.select.length) selection.set(new Set(data.select));
+    // Each pane that shows a folder it touched (dual pane: often both).
+    for (const i of [0, 1] as PaneId[]) {
+      const here = panes[i].cwd.get();
+      if (!here) continue;
+      if (job.from.some((d) => samePath(d, here)) || (data && samePath(data.dest, here))) await refresh(i);
+      if (data && samePath(data.dest, here) && data.select.length) panes[i].selection.set(new Set(data.select));
+    }
     if (data && (data.failed.length || data.lostOld)) void import('./transfer').then((m) => m.showProblems(data.failed, data.lostOld));
     return;
   }

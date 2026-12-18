@@ -55,6 +55,10 @@ export interface Settings {
   thumbnails: boolean;
   /** Typing a letter in the list: jump to the first matching name, or filter. */
   typing: 'jump' | 'filter';
+  /** Two file lists side by side (Ctrl+Backslash). */
+  dual: boolean;
+  /** Dual pane: one above the other instead of side by side. */
+  dualStacked: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -88,6 +92,8 @@ export const DEFAULT_SETTINGS: Settings = {
   queueCopies: true,
   thumbnails: true,
   typing: 'jump',
+  dual: false,
+  dualStacked: false,
 };
 
 const SETTINGS_KEY = 'p6.settings.v1';
@@ -130,10 +136,51 @@ window.addEventListener('storage', (e) => {
 export const updateSettings = (patch: Partial<Settings>): void =>
   settings.set({ ...settings.get(), ...patch });
 
-/** Current folder and its listing. */
-export const cwd = new Signal<string>('');
-export const entries = new Signal<Entry[]>([]);
-export const selection = new Signal<Set<string>>(new Set());
+// ── Panes ───────────────────────────────────────────────────────────────────
+// Each file list (pane) has its own folder, listing, selection and history.
+// `cwd`, `entries`, `selection` and `history` below always mean the active
+// pane, so code that is not about panes never has to know there are two.
+
+export interface Pane {
+  cwd: Signal<string>;
+  entries: Signal<Entry[]>;
+  selection: Signal<Set<string>>;
+  history: { back: string[]; forward: string[] };
+}
+
+const newPane = (): Pane => ({
+  cwd: new Signal<string>(''),
+  entries: new Signal<Entry[]>([]),
+  selection: new Signal<Set<string>>(new Set()),
+  history: { back: [], forward: [] },
+});
+
+/** Pane 0 is the left (or top) list, which the tabs belong to. */
+export const panes: [Pane, Pane] = [newPane(), newPane()];
+export type PaneId = 0 | 1;
+export const activePane = new Signal<PaneId>(0);
+export const pane = (): Pane => panes[activePane.get()];
+
+/** A signal that follows the active pane: it fires when that pane's value changes or the active pane switches. */
+class Routed<T> {
+  constructor(private pick: (p: Pane) => Signal<T>) {}
+  get(): T {
+    return this.pick(pane()).get();
+  }
+  set(v: T): void {
+    this.pick(pane()).set(v);
+  }
+  sub(l: Listener): () => void {
+    const offs = panes.map((p, i) => this.pick(p).sub(() => i === activePane.get() && l()));
+    offs.push(activePane.sub(l));
+    return () => offs.forEach((off) => off());
+  }
+}
+
+/** Current folder, its listing and the selection: those of the active pane. */
+export const cwd = new Routed<string>((p) => p.cwd);
+export const entries = new Routed<Entry[]>((p) => p.entries);
+export const selection = new Routed<Set<string>>((p) => p.selection);
 export const sortBy = new Signal<{ key: SortKey; asc: boolean }>({ key: 'name', asc: true });
 
 /** Internal clipboard for cut/copy/paste inside P6. */
@@ -141,6 +188,13 @@ export const clipboard = new Signal<{ paths: string[]; cut: boolean } | null>(nu
 /** The system clipboard holds files (checked on window focus, A2.6). */
 export const osClip = new Signal<boolean>(false);
 
-export const history = { back: [] as string[], forward: [] as string[] };
+export const history = {
+  get back(): string[] {
+    return pane().history.back;
+  },
+  get forward(): string[] {
+    return pane().history.forward;
+  },
+};
 
-export { Signal };
+export { Signal, Routed };

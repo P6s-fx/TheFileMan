@@ -31,14 +31,15 @@ import {
   showHistory,
 } from './actions';
 import { toast } from './dialogs';
-import { clear, formatSize, h, on, sep } from './dom';
+import { clear, formatSize, h, on, samePath, sep } from './dom';
 import { icon } from './icons';
-import { buildList, isDraggingOut, listFolderAt, onListContext, viewEntries } from './list';
+import { isDraggingOut, listFolderAt, onListContext, viewEntries } from './list';
+import { buildPanes, comparePanes, isDual, openSecond, sameFolderInOther, swapPanes, toggleDual, toOtherPane } from './dual';
 import { buildJobs, compressPaths, extractArchive, extractTo, isArchive, resumeTransfer } from './jobs';
 import { closeMenu, openMenu, type MenuItem } from './menu';
 import { buildRightPanel } from './rightpanel';
 import { indexMenuItem, indexProgress, indexStatus } from './indexpanel';
-import { clipboard, cwd, entries, history, osClip, selection, settings, sortBy, updateSettings, type SortKey, type ViewMode } from './store';
+import { clipboard, cwd, entries, history, osClip, panes, selection, settings, sortBy, updateSettings, type PaneId, type SortKey, type ViewMode } from './store';
 import { onDragDrop, win } from './win';
 import { buildTitlebar } from './window';
 import { editorItems, loadEditors, openInEditor, preferredEditor } from './editors';
@@ -152,12 +153,12 @@ const buildCrumbs = (): HTMLElement => {
 const shown = (el: Element | null): el is HTMLElement => !!el && (el as HTMLElement).getClientRects().length > 0;
 
 /** [container, element to focus] for each visible pane, in reading order. */
-const panes = (): [HTMLElement, HTMLElement][] => {
+const focusAreas = (): [HTMLElement, HTMLElement][] => {
   const out: [HTMLElement, HTMLElement][] = [];
   const tree = document.querySelector('.tree');
   if (shown(tree)) out.push([tree, tree]);
-  const list = document.querySelector('.list-body');
-  if (shown(list)) out.push([list, list]);
+  // Both file lists in dual pane.
+  for (const list of document.querySelectorAll<HTMLElement>('.list-body')) if (shown(list)) out.push([list, list]);
   const rpBody = document.querySelector('.rp-body');
   if (shown(rpBody)) {
     const first = rpBody.querySelector<HTMLElement>('input.sr-input, textarea.ai-ask, button, input, textarea, [tabindex="0"]');
@@ -170,7 +171,7 @@ const panes = (): [HTMLElement, HTMLElement][] => {
 };
 
 const cyclePane = (dir: number): void => {
-  const p = panes();
+  const p = focusAreas();
   if (!p.length) return;
   const at = p.findIndex(([c]) => c.contains(document.activeElement));
   const next = p[(at + dir + p.length) % p.length];
@@ -241,6 +242,12 @@ const listMenu = (e: MouseEvent, entry: { path: string; is_dir: boolean } | null
         'sep',
         { label: 'Cut', keys: 'Ctrl+X', run: () => copySel(true) },
         { label: 'Copy', keys: 'Ctrl+C', run: () => copySel(false) },
+        ...(isDual()
+          ? [
+              { label: 'Copy to other pane', keys: 'Alt+F5', run: () => toOtherPane(false) },
+              { label: 'Move to other pane', keys: 'Alt+F6', run: () => toOtherPane(true) },
+            ]
+          : []),
         'sep',
         ...(!entry.is_dir && isArchive(entry.path)
           ? [
@@ -270,6 +277,8 @@ const listMenu = (e: MouseEvent, entry: { path: string; is_dir: boolean } | null
         { label: 'Select all', keys: 'Ctrl+A', run: selectAll },
         'sep',
         { label: 'View…', run: () => viewMenu(e.clientX, e.clientY) },
+        { label: isDual() ? 'Single pane' : 'Dual pane', keys: 'Ctrl+\\', run: () => void toggleDual() },
+        ...(isDual() ? [{ label: 'Compare panes', keys: 'Ctrl+Shift+\\', run: () => void comparePanes() }] : []),
         { label: 'Open in Terminal', keys: 'Ctrl+`', run: () => terminalHere(dir) },
         ...editorItems(dir),
         { label: 'Copy folder path', run: () => void copyPaths([dir]) },
@@ -441,6 +450,13 @@ const commandList = (): Cmd[] => {
     { label: 'Close other tabs', run: () => closeOtherTabs() },
     { label: 'Save tabs as session…', run: () => void import('./sessions').then((m) => m.saveSession()) },
     { label: 'Open saved session…', run: () => void import('./sessions').then((m) => m.openSession()) },
+    { label: s.dual ? 'Single pane' : 'Dual pane (two lists side by side)', keys: 'Ctrl+\\', run: () => void toggleDual() },
+    { label: 'Compare panes (mark missing and newer files)', keys: 'Ctrl+Shift+\\', run: () => void comparePanes() },
+    { label: 'Copy selection to the other pane', keys: 'Alt+F5', run: () => toOtherPane(false) },
+    { label: 'Move selection to the other pane', keys: 'Alt+F6', run: () => toOtherPane(true) },
+    { label: 'Show this folder in the other pane', run: sameFolderInOther },
+    ...(s.dual ? [{ label: 'Swap panes', run: () => void swapPanes() }] : []),
+    { label: s.dualStacked ? 'Dual pane: side by side' : 'Dual pane: one above the other', run: () => updateSettings({ dual: true, dualStacked: !s.dualStacked }) },
     { label: 'New window', keys: 'Ctrl+N', run: () => void api.windowNew(dir).catch((er) => toast(errText(er), 'error')) },
     ...VIEWS.map(([v, label, , keys]) => ({ label: `View: ${label.toLowerCase()}`, keys, run: () => setView(v) })),
     sortCmd('name', 'name'),
@@ -476,7 +492,9 @@ const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
     if (ctrl && k === ',') return void (e.preventDefault(), openSettings());
     if (k === 'F1' || (ctrl && k === '/')) return void (e.preventDefault(), void showShortcuts());
     if (document.querySelector('.overlay')) return;
+    if (e.altKey && (k === 'F5' || k === 'F6') && !ctrl) return void (e.preventDefault(), toOtherPane(k === 'F6'));
     if (k === 'F6') return void (e.preventDefault(), cyclePane(e.shiftKey ? -1 : 1));
+    if (ctrl && !e.altKey && e.code === 'Backslash') return void (e.preventDefault(), e.shiftKey ? void comparePanes() : void toggleDual());
     if (e.altKey && !ctrl && !e.shiftKey && /^Digit[123]$/.test(e.code)) {
       e.preventDefault();
       updateSettings({ rightOpen: true });
@@ -544,7 +562,7 @@ const osDrop = async (): Promise<void> => {
   const at = (x: number, y: number): { target: string; el: HTMLElement | null } => {
     const r = window.devicePixelRatio || 1;
     const el = document.elementFromPoint(x / r, y / r);
-    const row = el?.closest<HTMLElement>('.row[data-dir="1"], .tree-row[data-dir="1"], .crumb[data-path], .tab[data-path]') ?? null;
+    const row = el?.closest<HTMLElement>('.row[data-dir="1"], .tree-row[data-dir="1"], .crumb[data-path], .tab[data-path], .list-body[data-path]') ?? null;
     return { target: row?.dataset.path ?? listFolderAt(x / r, y / r) ?? cwd.get(), el: row };
   };
   await onDragDrop((p) => {
@@ -611,6 +629,7 @@ const start = async (): Promise<void> => {
     iconBtn('newfolder', 'New folder (Ctrl+Shift+N)', () => void newFolder()),
     iconBtn('copy-path', 'Copy path (Ctrl+Shift+C)', () => void copyPaths()),
     viewBtn,
+    iconBtn('dual', 'Dual pane (Ctrl+\\)', () => void toggleDual()),
     iconBtn('terminal', 'Terminal (Ctrl+`)', () => toggleTerminal(cwd.get())),
     iconBtn('panel', 'Toggle right panel', () => updateSettings({ rightOpen: !settings.get().rightOpen })),
     iconBtn('settings', 'Settings (Ctrl+,)', openSettings),
@@ -636,7 +655,7 @@ const start = async (): Promise<void> => {
   applyPanels();
   settings.sub(applyPanels);
 
-  buildList(center);
+  buildPanes(center);
   viewerHost = center;
   ui.preview = preview;
   ui.view = async (path: string): Promise<void> => {
@@ -659,10 +678,14 @@ const start = async (): Promise<void> => {
   await buildTree(left);
 
   void listen<string>('dir-changed', (ev) => {
-    if (ev.payload === cwd.get()) {
-      void refresh();
-      void refreshTreeNode(ev.payload);
-    }
+    // Either pane may show the changed folder.
+    let hit = false;
+    for (const i of [0, 1] as PaneId[])
+      if (samePath(ev.payload, panes[i].cwd.get())) {
+        hit = true;
+        void refresh(i);
+      }
+    if (hit) void refreshTreeNode(ev.payload);
   });
   on(window, 'contextmenu', (e) => e.preventDefault()); // no browser menu anywhere
 
@@ -675,6 +698,7 @@ const start = async (): Promise<void> => {
   const places = await api.places();
   const home = places.find((p) => p.kind === 'home') ?? places[0];
   if (home) await initTabs(home.path);
+  void openSecond();
   // `p6 <folder>` at startup, or from a second launch (single instance).
   const start = await api.startupPath().catch(() => null);
   if (start) newTab(start);

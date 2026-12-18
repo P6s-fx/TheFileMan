@@ -10,6 +10,9 @@ Phase 12 (views), in progress.
 - Thumbnails in Tiles and Large icons, and a new **Photos** view (Ctrl+Shift+3) with big previews. On Windows they come from the system (photos, videos, PDF, Office, camera files); on Linux from the desktop's thumbnail cache or made from the picture. They are cached on this computer, and the ones on screen load first. Settings → Files → Show thumbnails turns them off.
 - **Filter this folder**: / or Ctrl+Shift+F opens a box that keeps only names containing what you type (Esc clears). Settings → Files → Typing in the list can make plain typing filter instead of jumping to a name.
 - Tabs: **Ctrl+Shift+T** reopens the last closed tab with its history. Right-click a tab to pin it, duplicate it, or close the others or those to the right. Pinned tabs show only their icon, stay first, and come back next time.
+- **Dual pane**: Ctrl+\ (or the toolbar button) shows two file lists side by side; "one above the other" is in the palette. Each pane has its own folder, selection and back/forward history, and the second pane opens where it was last time. The active pane is marked, and the address bar, folder tree and status bar follow it. F6 moves between them.
+  - **Alt+F5 / Alt+F6** copy or move the selection to the other pane (also in the right-click menu). Dragging onto the other pane's empty space copies or moves into its folder.
+  - **Compare panes** (Ctrl+Shift+\): marks items that are only on one side, newer, older or a different size, and selects what is missing or newer, so Alt+F5 copies just that across.
 - **Sessions**: save the open tabs under a name and open them again later (palette: "Save tabs as session…", "Open saved session…").
 
 ### Changed

@@ -7,7 +7,10 @@ import { api } from './api';
 import { baseName, h, on, samePath } from './dom';
 import { icon } from './icons';
 import { openMenu } from './menu';
-import { cwd, history, selection } from './store';
+import { activePane, panes } from './store';
+
+// Tabs belong to the left (or top) pane; the second pane of dual view has no tabs.
+const { cwd, history, selection } = panes[0];
 
 interface Tab {
   cwd: string;
@@ -96,8 +99,9 @@ export const activateTab = async (t: Tab): Promise<void> => {
   history.forward.splice(0, history.forward.length, ...t.forward);
   paintAll();
   t.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  let ok = await navigate(t.cwd, false);
-  if (!ok && active === t && fallbackDir) ok = await navigate(fallbackDir, false); // folder was removed
+  activePane.set(0);
+  let ok = await navigate(t.cwd, false, 0);
+  if (!ok && active === t && fallbackDir) ok = await navigate(fallbackDir, false, 0); // folder was removed
   if (ok && active === t) {
     selection.set(new Set(t.sel));
     ui.setScroll(t.scroll);

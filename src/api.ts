@@ -245,7 +245,7 @@ export const api = {
   openPath: (path: string) => invoke<void>('open_path', { path }),
   openWith: (path: string) => invoke<void>('open_with', { path }),
   revealPath: (path: string) => invoke<void>('reveal_path', { path }),
-  watchDir: (path: string) => invoke<void>('watch_dir', { path }),
+  watchDir: (path: string, pane = 0) => invoke<void>('watch_dir', { path, pane }),
   platform: () => invoke<string>('platform'),
   /** Hand files to the OS drag loop; resolves when dropped or cancelled. */
   clipSet: (paths: string[], cut: boolean) => invoke<void>('clip_set', { paths, cut }),

@@ -12,18 +12,18 @@ use tauri::{AppHandle, Emitter};
 
 #[derive(Default)]
 pub struct DirWatch {
-    /// One watcher per window (label), each for the folder that window shows.
+    /// One watcher per file list (`window#pane`), each for the folder that list shows.
     current: Mutex<HashMap<String, (PathBuf, RecommendedWatcher)>>,
 }
 
 impl DirWatch {
-    pub fn watch(&self, app: AppHandle, window: &str, dir: &str) -> Result<(), String> {
+    pub fn watch(&self, app: AppHandle, key: &str, dir: &str) -> Result<(), String> {
         let path = PathBuf::from(dir);
         let mut cur = self.current.lock();
-        if cur.get(window).is_some_and(|(p, _)| p == &path) {
+        if cur.get(key).is_some_and(|(p, _)| p == &path) {
             return Ok(());
         }
-        cur.remove(window); // drops that window's previous watcher (and its thread)
+        cur.remove(key); // drops that list's previous watcher (and its thread)
 
         let (tx, rx) = mpsc::channel::<()>();
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
@@ -43,11 +43,13 @@ impl DirWatch {
                 let _ = app.emit("dir-changed", &shown); // each window checks it against its own folder
             }
         });
-        cur.insert(window.to_string(), (path, watcher));
+        cur.insert(key.to_string(), (path, watcher));
         Ok(())
     }
 
+    /// A window closed: stop watching for all its file lists.
     pub fn forget(&self, window: &str) {
-        self.current.lock().remove(window);
+        let prefix = format!("{window}#");
+        self.current.lock().retain(|k, _| !k.starts_with(&prefix));
     }
 }

@@ -6,7 +6,7 @@ const GROUPS: [string, [string, string][]][] = [
   [
     'Move around',
     [
-      ['F6 / Shift+F6', 'Next / previous pane: folders, files, right panel, terminal'],
+      ['F6 / Shift+F6', 'Next / previous pane: folder tree, file list (both in dual pane), right panel, terminal'],
       ['Alt+D or Ctrl+L', 'Type a path in the address bar'],
       ['Alt+← / Alt+→ / Alt+↑', 'Back / forward / up one folder'],
       ['Backspace', 'Up one folder'],
@@ -52,6 +52,14 @@ const GROUPS: [string, [string, string][]][] = [
       ['Ctrl+Shift+E', 'Open the current folder in your code editor (VS Code, Cursor, …)'],
       ['Ctrl+1 … Ctrl+9', 'Go to tab'],
       ['Ctrl+Shift+6 / 7 / 2 / 3', 'Details / tiles / large icons / photos (Ctrl+wheel steps through them)'],
+    ],
+  ],
+  [
+    'Dual pane',
+    [
+      ['Ctrl+\\', 'Two file lists side by side, or back to one (one above the other: in the palette)'],
+      ['Alt+F5 / Alt+F6', 'Copy / move the selection to the other pane'],
+      ['Ctrl+Shift+\\', 'Compare panes: mark what is missing, newer or different, and select it'],
     ],
   ],
   [

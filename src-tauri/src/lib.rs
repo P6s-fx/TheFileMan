@@ -370,9 +370,11 @@ fn reveal_path(path: String) -> Res<()> {
 }
 
 #[tauri::command]
-fn watch_dir(app: AppHandle, window: tauri::Window, w: State<'_, watch::DirWatch>, path: String) -> Res<()> {
+fn watch_dir(app: AppHandle, window: tauri::Window, w: State<'_, watch::DirWatch>, path: String, pane: Option<u8>) -> Res<()> {
     abs(&path)?;
-    w.watch(app, window.label(), &path)
+    // Each window has up to two file lists (dual pane), each watching its own folder.
+    let pane = pane.unwrap_or(0).min(1);
+    w.watch(app, &format!("{}#{pane}", window.label()), &path)
 }
 
 #[tauri::command]

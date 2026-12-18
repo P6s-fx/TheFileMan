@@ -4,7 +4,7 @@ import { confirmDialog, modal, sticky, toast } from './dialogs';
 import { extOf, viewKind, type OpenHow } from './filetypes';
 import { baseName, h, parentOf, samePath } from './dom';
 import { addRecent } from './recent';
-import { clipboard, cwd, entries, history, osClip, selection, settings, updateSettings, type ViewMode } from './store';
+import { activePane, clipboard, cwd, entries, history, osClip, panes, selection, settings, updateSettings, type PaneId, type ViewMode } from './store';
 
 /** Hooks filled in by UI modules (avoids import cycles). */
 export const ui = {
@@ -26,32 +26,34 @@ export const ui = {
   view: async (_path: string): Promise<void> => {},
 };
 
-let loadSeq = 0;
+/** Per pane: the newest folder load, so an older, slower one is dropped. */
+const loadSeq = [0, 0];
 
-/** Show `path` in the list. Returns false if it could not be opened. */
-export const navigate = async (path: string, push = true): Promise<boolean> => {
-  const seq = ++loadSeq;
+/** Show `path` in a pane's list (the active one unless given). Returns false if it could not be opened. */
+export const navigate = async (path: string, push = true, which: PaneId = activePane.get()): Promise<boolean> => {
+  const P = panes[which];
+  const seq = ++loadSeq[which];
   // A slow folder (network, huge) never freezes anything: say so after 400 ms; a newer click wins.
   let note: HTMLElement | null = null;
   const slow = setTimeout(() => {
-    if (seq === loadSeq) note = sticky(`Opening ${baseName(path) || path}…`);
+    if (seq === loadSeq[which]) note = sticky(`Opening ${baseName(path) || path}…`);
   }, 400);
   try {
     const list = await api.listDir(path, settings.get().showHidden);
-    if (seq !== loadSeq) return false; // a newer navigation won
-    const prev = cwd.get();
+    if (seq !== loadSeq[which]) return false; // a newer navigation won
+    const prev = P.cwd.get();
     if (push && prev && !samePath(prev, path)) {
-      history.back.push(prev);
-      history.forward.length = 0;
+      P.history.back.push(prev);
+      P.history.forward.length = 0;
     }
-    selection.set(new Set());
-    cwd.set(path);
-    entries.set(list);
-    ui.revealInTree(path);
-    api.watchDir(path).catch(() => {});
+    P.selection.set(new Set());
+    P.cwd.set(path);
+    P.entries.set(list);
+    if (which === activePane.get()) ui.revealInTree(path);
+    api.watchDir(path, which).catch(() => {});
     return true;
   } catch (e) {
-    if (seq === loadSeq) toast(errText(e), 'error');
+    if (seq === loadSeq[which]) toast(errText(e), 'error');
     return false;
   } finally {
     clearTimeout(slow);
@@ -59,16 +61,18 @@ export const navigate = async (path: string, push = true): Promise<boolean> => {
   }
 };
 
-export const refresh = async (): Promise<void> => {
-  const dir = cwd.get();
+/** Read a pane's folder again (the active pane unless given), keeping what is still there selected. */
+export const refresh = async (which: PaneId = activePane.get()): Promise<void> => {
+  const P = panes[which];
+  const dir = P.cwd.get();
   if (!dir) return;
   try {
-    const seq = loadSeq;
+    const seq = loadSeq[which];
     const list = await api.listDir(dir, settings.get().showHidden);
-    if (seq !== loadSeq || !samePath(dir, cwd.get())) return; // the user moved on
+    if (seq !== loadSeq[which] || !samePath(dir, P.cwd.get())) return; // the user moved on
     const keep = new Set(list.map((e) => e.path));
-    selection.set(new Set([...selection.get()].filter((p) => keep.has(p))));
-    entries.set(list);
+    P.selection.set(new Set([...P.selection.get()].filter((p) => keep.has(p))));
+    P.entries.set(list);
   } catch (e) {
     toast(errText(e), 'error');
   }
