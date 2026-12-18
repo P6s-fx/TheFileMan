@@ -24,7 +24,7 @@ import {
   compareSelected,
   selectedEntries,
 } from './actions';
-import { samePath } from './dom';
+import { isVirtual, samePath } from './dom';
 import { comparePanes, isDual, toggleDual, toOtherPane } from './dual';
 import { editorItems } from './editors';
 import { indexMenuItem } from './indexstate';
@@ -143,6 +143,7 @@ export const listMenu = async (c: MenuCtx, e: MouseEvent, entry: { path: string;
   const dir = cwd.get();
   const arc = archiveOf(dir);
   if (arc) return openMenu(e.clientX, e.clientY, archiveMenu(c, e, entry, arc));
+  if (isVirtual(dir)) return openMenu(e.clientX, e.clientY, (await import('./remoteui')).listItems(entry, e.clientX, e.clientY, viewMenu));
   const files = selectedEntries().filter((x) => !x.is_dir);
   const items: MenuItem[] = entry
     ? [
@@ -238,8 +239,11 @@ export const listMenu = async (c: MenuCtx, e: MouseEvent, entry: { path: string;
   openMenu(e.clientX, e.clientY, items);
 };
 
-export const treeMenu = (c: MenuCtx, e: MouseEvent, path: string, isDir: boolean): void => {
+export const treeMenu = async (c: MenuCtx, e: MouseEvent, path: string, isDir: boolean): Promise<void> => {
   const { isWindows } = c;
+  // Servers, devices, mapped drives, and the NETWORK actions (A15).
+  const net = (await import('./remoteui')).treeItems(path);
+  if (net) return openMenu(e.clientX, e.clientY, net);
   if (isSmart(path))
     return openMenu(e.clientX, e.clientY, [
       { label: 'Open', run: () => void navigate(path) },

@@ -15,7 +15,7 @@ import { isEchoOfKeyboardMenu, markKeyboardMenu } from './menu';
 import { api, errText, type Entry } from './api';
 import { goUp, moveOrCopy, openEntry, refresh, renameTo, ui } from './actions';
 import { confirmDialog, toast } from './dialogs';
-import { clear, formatDate, formatSize, h, on, samePath } from './dom';
+import { clear, formatDate, formatSize, h, isVirtual, on, samePath } from './dom';
 import { fileKind, icon, typeLabel } from './icons';
 import { activePane, clipboard, panes, settings, type ColKey, type PaneId, type ViewMode } from './store';
 import { COLS, COL_ORDER, NAME_MIN, columnsWidth, comparator, fitColumns, grouper, needsMeta } from './columns';
@@ -387,7 +387,7 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
     }
     el.setAttribute('aria-selected', String(isSel));
     const kind = e.is_dir ? 'k-folder' : fileKind(e.ext);
-    const thumb = L.mode !== 'details' && !e.is_dir && settings.get().thumbnails && THUMB_RE.test(e.ext) && !insideArchive(e.path);
+    const thumb = L.mode !== 'details' && !e.is_dir && settings.get().thumbnails && THUMB_RE.test(e.ext) && !insideArchive(e.path) && !isVirtual(e.path);
     const key = thumb ? `t:${e.path}:${e.modified}` : `${kind}:${L.mode === 'details' || e.is_dir ? '' : e.ext}`;
     if (el.ico.dataset.key !== key) {
       clear(el.ico);
@@ -731,7 +731,7 @@ const createList = (host: HTMLElement, idx: PaneId): ListApi => {
     else if (k === ' ' && ctrl && cursor >= 0 && settings.get().ctrlSpace === 'select') setCursor(cursor, false, true);
     else if (k === ' ' && ctrl && cursor >= 0 && !view[cursor].is_dir) ui.preview(view[cursor].path);
     else if (k === ' ' && cursor >= 0 && !view[cursor].is_dir) ui.preview(view[cursor].path);
-    else if (k === 'Enter' && cursor >= 0) {
+    else if (k === 'Enter' && !e.altKey && cursor >= 0) {
       const sel = view.filter((x) => selection.get().has(x.path));
       const files = sel.filter((x) => !x.is_dir);
       if (sel.length === 1) void openEntry(sel[0]);

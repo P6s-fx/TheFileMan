@@ -128,6 +128,8 @@ const baseList = (c: Ctx): Cmd[] => {
     ...(one?.is_dir ? [{ label: 'Open in new tab', run: () => newTab(one.path, false) }] : []),
     { id: 'index-folder', ...indexMenuItem(one?.is_dir ? one.path : dir) },
     { label: 'Properties (folder size)', keys: 'Alt+Enter', run: () => void properties(one?.path ?? dir) },
+    { id: 'connect-server', label: 'Connect to server… (SFTP, FTP, WebDAV)', run: () => void import('./remoteui').then((m) => m.connectDialog()) },
+    ...(isWindows() ? [{ id: 'map-drive', label: 'Map network drive…', run: () => void import('./remoteui').then((m) => m.mapDriveDialog()) }] : []),
     { id: 'reveal', label: isWindows() ? 'Show in Explorer' : 'Show in system file manager', run: () => void reveal(one?.path ?? dir) },
     { label: 'Tags… (tag the selection)', keys: 'Ctrl+G', run: tagSel },
     {

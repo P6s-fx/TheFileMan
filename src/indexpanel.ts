@@ -7,7 +7,7 @@ import { api, errText, type IndexProgress, type IndexStatus, type RootStatus } f
 import { coveringRoot, indexFolder, indexProgress, indexStatus } from './indexstate';
 import { navigate } from './actions';
 import { confirmDialog, toast } from './dialogs';
-import { baseName, formatSize, h, on } from './dom';
+import { baseName, formatSize, h, isVirtual, on } from './dom';
 import { icon } from './icons';
 import { cwd } from './store';
 
@@ -189,7 +189,7 @@ export const buildIndexPanel = (): HTMLElement => {
   // Inside an already indexed root the button refreshes that folder instead of adding it.
   const paintHere = (): void => {
     // Smart folders and folders inside archives are not places on disk to index.
-    hereBtn.hidden = isSmart(cwd.get()) || !!archiveOf(cwd.get());
+    hereBtn.hidden = isSmart(cwd.get()) || isVirtual(cwd.get()) || !!archiveOf(cwd.get());
     const covered = coveringRoot(cwd.get());
     const here = baseName(cwd.get()) || cwd.get();
     hereBtn.textContent = covered ? `Re-index "${here}"` : `Index "${here}"`;

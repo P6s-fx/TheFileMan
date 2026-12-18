@@ -1,6 +1,6 @@
 [package]
 name = "p6"
-version = "0.15.0"
+version = "0.16.0"
 description = "P6 File Manager: a fast, minimal, AI-assisted file manager for Windows and Linux"
 authors = ["P6s <info@p6s.in>", "P6 File Manager contributors"]
 license = "MIT"
@@ -42,7 +42,7 @@ pdf-extract = "0.12.1"
 portable-pty = "0.9.0"
 base64 = "0.23.1"
 once_cell = "1.21.4"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
 bincode = "1.3"
 tauri-plugin-dialog = "2.9.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "json", "stream", "http2", "charset", "blocking"] }
@@ -72,6 +72,11 @@ x509-parser = "0.18"
 pelite = { version = "0.10", default-features = false, features = ["std"] }
 ttf-parser = "0.25"
 similar = { version = "3", features = ["inline"] }
+# Remote folders (Phase 16, A15): SFTP in pure Rust, FTP/FTPS; WebDAV uses reqwest.
+russh = { version = "0.66", default-features = false, features = ["flate2", "ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-dh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+russh-sftp = "4"
+suppaftp = { version = "13", features = ["native-tls"] }
+native-tls = "0.2"
 
 
 # Dev builds: optimise dependencies (tantivy, rayon, pdf) so dev performance is realistic.
@@ -91,7 +96,7 @@ strip = true
 
 [target.'cfg(windows)'.dependencies]
 # Native drag of files out of P6 into other apps (Shell SHDoDragDrop).
-windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Ole", "Win32_System_Com", "Win32_System_SystemServices", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Storage_FileSystem", "Win32_NetworkManagement_WNet", "Win32_System_RestartManager", "Win32_Graphics_Gdi", "Win32_Storage_EnhancedStorage", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Security", "Win32_System_IO", "Win32_System_Ioctl", "Foundation", "Storage", "Storage_Streams", "Graphics_Imaging", "Media_Ocr", "Data_Pdf"] }
+windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Ole", "Win32_System_Com", "Win32_System_SystemServices", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Storage_FileSystem", "Win32_NetworkManagement_WNet", "Win32_NetworkManagement_NetManagement", "Win32_System_Registry", "Win32_System_RestartManager", "Win32_Graphics_Gdi", "Win32_Storage_EnhancedStorage", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Security", "Win32_System_IO", "Win32_System_Ioctl", "Foundation", "Storage", "Storage_Streams", "Graphics_Imaging", "Media_Ocr", "Data_Pdf"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
 tauri-plugin-single-instance = "2.5.5"

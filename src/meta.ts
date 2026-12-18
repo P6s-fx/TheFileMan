@@ -3,6 +3,7 @@
 // demand, and cached here; `metaTick` / `sizeTick` fire when new values arrive.
 import { archiveOf } from './archives';
 import { api, type DirSize, type Entry, type Meta } from './api';
+import { isVirtual } from './dom';
 import { Signal, panes, settings, type PaneId } from './store';
 
 // ── Metadata ────────────────────────────────────────────────────────────────
@@ -41,7 +42,7 @@ const run = async (): Promise<void> => {
 export const wantMeta = (list: Entry[]): void => {
   let added = false;
   for (const e of list) {
-    if (e.is_dir) continue;
+    if (e.is_dir || isVirtual(e.path)) continue;
     const k = key(e);
     if (cache.has(k)) continue;
     pending.delete(k); // re-added at the end: asked again means wanted now
@@ -93,7 +94,7 @@ export const stopFolderSizes = (which: PaneId): void => {
 export const countFolderSizes = (which: PaneId, onlyMissing = false): void => {
   stopFolderSizes(which);
   // Inside an archive there are no folders on disk to count.
-  if (archiveOf(panes[which].cwd.get())) return;
+  if (archiveOf(panes[which].cwd.get()) || isVirtual(panes[which].cwd.get())) return;
   const dirs = panes[which].entries.get().filter((e) => e.is_dir && (!onlyMissing || sizes.get(norm(e.path)) === undefined));
   if (!dirs.length) return;
   const id = Math.floor(Math.random() * 2 ** 31);

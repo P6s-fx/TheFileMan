@@ -3,6 +3,8 @@ const P: Record<string, string> = {
   folder: '<path d="M1.5 4.5v8a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-6.5a1 1 0 0 0-1-1H8L6.5 3.5h-4a1 1 0 0 0-1 1z"/>',
   file: '<path d="M4 1.5h5l3.5 3.5v9a.5.5 0 0 1-.5.5H4a.5.5 0 0 1-.5-.5V2a.5.5 0 0 1 .5-.5z"/><path d="M9 1.5V5h3.5"/>',
   drive: '<rect x="1.5" y="5" width="13" height="6" rx="1"/><path d="M11.5 8h.01"/>',
+  server: '<rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/><path d="M4.5 4.75h.01M4.5 11.25h.01"/>',
+  phone: '<rect x="4.5" y="1.5" width="7" height="13" rx="1.2"/><path d="M7.25 12.25h1.5"/>',
   home: '<path d="M2 7.5 8 2.5l6 5"/><path d="M3.5 6.5v7h9v-7"/>',
   chevron: '<path d="m6 3.5 4.5 4.5L6 12.5"/>',
   pin: '<path d="M6 1.5h4M6.5 1.5v4L4 8.5h8L9.5 5.5v-4M8 8.5v6"/>',

@@ -5,7 +5,7 @@
 import { errText } from './api';
 import { selectedEntries } from './actions';
 import { toast } from './dialogs';
-import { h, on } from './dom';
+import { h, isVirtual, on } from './dom';
 import { icon } from './icons';
 import { isSmart } from './smart';
 import { cwd, updateSettings } from './store';
@@ -34,6 +34,7 @@ export const setActions = async (next: Action[]): Promise<void> => {
 export const runAction = async (a: Action): Promise<void> => {
   const dir = cwd.get();
   const sel = selectedEntries().map((e) => e.path);
+  if (isVirtual(dir)) return toast('Custom actions work on files on this computer. Copy them here first.', 'error');
   try {
     toast(await tools.actionRun(a.id, sel, isSmart(dir) ? '' : dir), 'ok');
   } catch (err) {

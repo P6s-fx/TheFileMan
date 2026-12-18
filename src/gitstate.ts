@@ -5,7 +5,7 @@
 import { errText, type Entry } from './api';
 import { refresh as reload, selectedEntries } from './actions';
 import { modal, toast } from './dialogs';
-import { h, on } from './dom';
+import { h, isVirtual, on } from './dom';
 import { GIT_WORDS, gitOf, setGit } from './gitmark';
 import { openMenu } from './menu';
 import { insideArchive } from './archives';
@@ -19,7 +19,7 @@ let btn: HTMLButtonElement | null = null;
 
 const ask = async (pane: PaneId): Promise<void> => {
   const dir = panes[pane].cwd.get();
-  if (!dir || isSmart(dir) || insideArchive(dir)) {
+  if (!dir || isSmart(dir) || insideArchive(dir) || isVirtual(dir)) {
     last[pane] = '';
     return void (gitOf[pane] && setGit(pane, dir, null), paint());
   }

@@ -3865,3 +3865,55 @@ kbd {
 .act-row > .btn {
   justify-self: start;
 }
+
+/* ── Remote connections: connect, password, trust, map drive (A15) ───────── */
+.rf {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: min(440px, 80vw);
+}
+.rf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.rf-label {
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+.rf-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-dim);
+  line-height: 1.4;
+}
+.rf-warn {
+  margin: 0;
+  font-size: 12px;
+  color: var(--danger);
+}
+.rf-warn:empty {
+  display: none;
+}
+.rf-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.rf-row > .rf-field:has(.rf-port) {
+  flex: 0 0 96px;
+}
+.rf-fp {
+  margin: 0;
+  padding: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  word-break: break-all;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  user-select: text;
+}

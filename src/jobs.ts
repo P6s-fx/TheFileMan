@@ -69,7 +69,7 @@ const finish = async ({ id, ok, cancelled, message, output, data }: Done): Promi
     return;
   }
   if (cancelled) toast('Cancelled', 'info');
-  else toast(message, ok ? 'ok' : 'error');
+  else if (message) toast(message, ok ? 'ok' : 'error');
   if (ok && job?.after) return job.after(data);
   if (job?.from) {
     // A transfer: refresh where it touched, select what it made, list what failed.

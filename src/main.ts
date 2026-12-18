@@ -11,7 +11,6 @@ import {
   goBack,
   goForward,
   goUp,
-  moveOrCopy,
   navigate,
   newFolder,
   paste,
@@ -24,9 +23,9 @@ import {
   undoRedo,
 } from './actions';
 import { toast } from './dialogs';
-import { clear, comboOf, formatSize, h, on, parentOf, samePath, sep } from './dom';
+import { comboOf, formatSize, h, isVirtual, on, parentOf, samePath } from './dom';
 import { icon } from './icons';
-import { isDraggingOut, listFolderAt, listOf, onListContext, viewEntries } from './list';
+import { listOf, onListContext, viewEntries } from './list';
 import { buildPanes, comparePanes, openSecond, toggleDual, toOtherPane } from './dual';
 import { buildJobs } from './jobs';
 import { closeMenu } from './menu';
@@ -37,11 +36,11 @@ import { initViews, setViewState } from './views';
 import { watchGit } from './gitmark';
 import { countFolderSizes, dropFolderSizes, initFolderSizes } from './meta';
 import { addToShelf, shelf } from './shelfstate';
-import { onDragDrop, win } from './win';
+import { win } from './win';
 import { buildTitlebar } from './window';
 import { loadEditors, openInEditor, preferredEditor } from './editors';
 import { buildTabs, closeTab, cycleTab, homeFolder, initTabs, newTab, reopenClosedTab, tabByNumber } from './tabs';
-import { isSmart, smartOf } from './smart';
+import { isSmart } from './smart';
 import { archiveOf, insideArchive } from './archives';
 import type { MenuCtx } from './menus';
 import { initTags, tagTick } from './tagstate';
@@ -64,7 +63,7 @@ let termMod: Promise<typeof import('./terminal')> | null = null;
 const term = (): Promise<typeof import('./terminal')> =>
   (termMod ??= import('./terminal').then((m) => (m.buildTerminal(termHost, () => termDir(cwd.get())), m)));
 // A smart folder isn't a place a shell can start in: use the home folder then.
-const termDir = (dir: string): string => (isSmart(dir) ? homeFolder() : dir);
+const termDir = (dir: string): string => (isSmart(dir) || isVirtual(dir) ? homeFolder() : dir);
 const toggleTerminal = (dir: string): void => void term().then((m) => m.toggleTerminal(termDir(dir)));
 const openTerminal = (dir: string, shell?: string, run?: string): Promise<void> => term().then((m) => m.openTerminal(dir, shell, run));
 const openSettings = (section?: string): void => void import('./settings').then((m) => m.openSettings(section));
@@ -88,81 +87,7 @@ const iconBtn = (name: string, title: string, run: () => void): HTMLButtonElemen
   return b;
 };
 
-const buildCrumbs = (): HTMLElement => {
-  const bar = h('div', { class: 'crumbs', title: 'Click empty space or press Ctrl+L to type a path' });
-  const input = h('input', { class: 'crumb-input', spellcheck: 'false', 'aria-label': 'Folder path' });
-  input.hidden = true;
-  const segs = h('div', { class: 'crumb-segs' });
-  bar.append(segs, input);
-
-  const paint = (): void => {
-    clear(segs);
-    const path = cwd.get();
-    if (!path) return;
-    if (isSmart(path)) {
-      const sm = smartOf(path);
-      segs.append(h('span', { class: 'crumb crumb-static', text: path.includes('/tag-') ? 'Tags' : 'Smart folders' }), h('span', { class: 'crumb-sep', text: '›' }), h('span', { class: 'crumb crumb-static', text: sm?.name ?? 'Missing', title: sm ? sm.query : '' }));
-      return;
-    }
-    const s = sep(path);
-    const parts = path.split(s).filter(Boolean);
-    let acc = '';
-    parts.forEach((part, i) => {
-      acc = i === 0 ? (s === '\\' ? `${part}\\` : `/${part}`) : acc.endsWith(s) ? acc + part : acc + s + part;
-      const target = acc;
-      const b = h('button', { class: 'crumb', 'data-path': target, text: part });
-      on(b, 'click', (e) => {
-        e.stopPropagation();
-        void navigate(target);
-      });
-      if (i > 0) segs.append(h('span', { class: 'crumb-sep', text: '›' }));
-      segs.append(b);
-    });
-    if (s === '/') segs.prepend(h('button', { class: 'crumb', 'data-path': '/', text: '/' }));
-    showEnd();
-  };
-  // A long path keeps its end (the current folder) in view; the start gives way.
-  const showEnd = (): void => {
-    segs.scrollLeft = segs.scrollWidth;
-    segs.classList.toggle('clipped', segs.scrollLeft > 0);
-  };
-  new ResizeObserver(showEnd).observe(segs);
-  on(segs, 'wheel', (e) => {
-    segs.scrollLeft += e.deltaY || e.deltaX;
-    segs.classList.toggle('clipped', segs.scrollLeft > 0);
-  }, { passive: true });
-  const edit = (): void => {
-    input.value = cwd.get();
-    segs.hidden = true;
-    input.hidden = false;
-    input.focus();
-    input.select();
-  };
-  const stopEdit = (): void => {
-    input.hidden = true;
-    segs.hidden = false;
-  };
-  on(bar, 'click', (e) => {
-    if (e.target === bar || e.target === segs) edit();
-  });
-  on(input, 'keydown', (e) => {
-    if (e.key === 'Enter') {
-      const v = input.value.trim().replace(/^"|"$/g, '');
-      stopEdit();
-      // @alias, %VAR% / $VAR / ~, >command (A14.10).
-      if (v) void (/^[@>~]|[%$]/.test(v) ? import('./addr').then((m) => m.go(v)) : navigate(v));
-      ui.focusList();
-    } else if (e.key === 'Escape') {
-      stopEdit();
-      ui.focusList();
-    }
-    e.stopPropagation();
-  });
-  on(input, 'blur', stopEdit);
-  cwd.sub(paint);
-  (bar as HTMLElement & { edit?: () => void }).edit = edit;
-  return bar;
-};
+/** Servers whose names were asked for once (crumbs of a tab restored at start-up). */
 
 // ── Panes (F6) ──────────────────────────────────────────────────────────────
 
@@ -197,7 +122,9 @@ const cyclePane = (dir: number): void => {
 const preview = (path: string): void => {
   const list = viewEntries();
   const e = list.find((x) => x.path === path);
-  if (e && !e.is_dir) openViewer(e, list);
+  // A server's or device's file is downloaded first (A15.2).
+  if (e && !e.is_dir && isVirtual(path)) void import('./remoteui').then((m) => m.openRemote(e, 'viewer'));
+  else if (e && !e.is_dir) openViewer(e, list);
 };
 
 // ── View menu ───────────────────────────────────────────────────────────────
@@ -282,37 +209,16 @@ const splitter = (kind: 'tree' | 'right' | 'term'): HTMLElement => {
     'aria-label': label,
     'aria-orientation': kind === 'term' ? 'horizontal' : 'vertical',
   });
-  // The panel as shown: a small window can show it narrower than its setting.
-  const shown = (): { tree: number; right: number; term: number } => ({
-    tree: (el.previousElementSibling as HTMLElement | null)?.getBoundingClientRect().width ?? settings.get().treeWidth,
-    right: (el.nextElementSibling as HTMLElement | null)?.getBoundingClientRect().width ?? settings.get().rightWidth,
-    term: (el.nextElementSibling as HTMLElement | null)?.getBoundingClientRect().height || settings.get().terminalHeight,
-  });
-  const apply = (base: ReturnType<typeof shown>, dx: number, dy: number): void => {
-    if (kind === 'tree') updateSettings({ treeWidth: Math.round(Math.max(160, Math.min(600, base.tree + dx))) });
-    if (kind === 'right') updateSettings({ rightWidth: Math.round(Math.max(260, Math.min(720, base.right - dx))) });
-    if (kind === 'term') updateSettings({ terminalHeight: Math.round(Math.max(100, Math.min(innerHeight - 200, base.term - dy))) });
-  };
+  // Keys and dragging load with their first use (splitdrag.ts).
   on(el, 'keydown', (e) => {
-    const step = e.shiftKey ? 64 : 16;
-    const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
-    if (!d) return;
+    if (!e.key.startsWith('Arrow')) return;
     e.preventDefault();
-    apply(shown(), d[0], d[1]);
+    void import('./splitdrag').then((m) => m.key(el, kind, e));
   });
   on(el, 'pointerdown', (e) => {
     e.preventDefault();
     el.setPointerCapture(e.pointerId);
-    const base = shown();
-    const x0 = e.clientX;
-    const y0 = e.clientY;
-    const move = (ev: PointerEvent): void => apply(base, ev.clientX - x0, ev.clientY - y0);
-    const up = (): void => {
-      el.removeEventListener('pointermove', move);
-      el.removeEventListener('pointerup', up);
-    };
-    el.addEventListener('pointermove', move);
-    el.addEventListener('pointerup', up);
+    void import('./splitdrag').then((m) => m.drag(el, kind, e));
   });
   return el;
 };
@@ -492,44 +398,6 @@ const shortcuts = (crumbs: HTMLElement & { edit?: () => void }): void => {
   });
 };
 
-// ── Files dropped from the OS ───────────────────────────────────────────────
-
-const osDrop = async (): Promise<void> => {
-  let hover: HTMLElement | null = null;
-  const at = (x: number, y: number): { target: string; el: HTMLElement | null } => {
-    const r = window.devicePixelRatio || 1;
-    const el = document.elementFromPoint(x / r, y / r);
-    const row = el?.closest<HTMLElement>('.row[data-dir="1"], .tree-row[data-dir="1"], .crumb[data-path], .tab[data-path], .list-body[data-path]') ?? null;
-    return { target: row?.dataset.path ?? listFolderAt(x / r, y / r) ?? cwd.get(), el: row };
-  };
-  await onDragDrop((p) => {
-    // Files we are dragging out to another app must not be copied back in here.
-    if (isDraggingOut()) {
-      if (p.type !== 'over') document.body.classList.remove('os-drag');
-      return;
-    }
-    if (p.type === 'over') {
-      const { el } = at(p.position.x, p.position.y);
-      if (el !== hover) {
-        hover?.classList.remove('drop');
-        el?.classList.add('drop');
-        hover = el;
-      }
-      document.body.classList.add('os-drag');
-    } else if (p.type === 'drop') {
-      hover?.classList.remove('drop');
-      hover = null;
-      document.body.classList.remove('os-drag');
-      const { target } = at(p.position.x, p.position.y);
-      if (p.paths.length && target) void moveOrCopy(p.paths, target, false);
-    } else if (p.type === 'leave') {
-      hover?.classList.remove('drop');
-      hover = null;
-      document.body.classList.remove('os-drag');
-    }
-  });
-};
-
 // ── Layout ──────────────────────────────────────────────────────────────────
 
 const start = async (): Promise<void> => {
@@ -537,7 +405,7 @@ const start = async (): Promise<void> => {
   isWindows = (await api.platform()) === 'windows';
   const app = document.getElementById('app') as HTMLElement;
 
-  const crumbs = buildCrumbs() as HTMLElement & { edit?: () => void };
+  const crumbs = (await import('./crumbs')).buildCrumbs() as HTMLElement & { edit?: () => void };
   const backBtn = iconBtn('back', 'Back (Alt+←)', goBack);
   const fwdBtn = iconBtn('forward', 'Forward (Alt+→)', goForward);
   const viewBtn = iconBtn('v-details', 'View and sort (Ctrl+wheel)', () => {
@@ -596,6 +464,7 @@ const start = async (): Promise<void> => {
   buildPanes(center);
   viewerHost = center;
   ui.preview = preview;
+  ui.goHome = (i) => void navigate(homeFolder(), true, i);
   ui.view = async (path: string): Promise<void> => {
     const list = viewEntries();
     const hit = list.find((x) => x.path === path);
@@ -622,7 +491,7 @@ const start = async (): Promise<void> => {
   onListContext(listMenu);
   onTreeContext(treeMenu);
   shortcuts(crumbs);
-  void osDrop();
+  void import('./osdrop').then((m) => m.osDrop());
   await buildTree(left);
 
   void listen<string>('dir-changed', (ev) => {

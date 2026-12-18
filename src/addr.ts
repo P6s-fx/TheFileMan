@@ -4,6 +4,7 @@
 import { errText } from './api';
 import { navigate, ui } from './actions';
 import { toast } from './dialogs';
+import { isVirtual } from './dom';
 import { isSmart } from './smart';
 import { cwd, settings } from './store';
 import { homeFolder } from './tabs';
@@ -28,7 +29,7 @@ export const go = async (text: string): Promise<void> => {
     const cmd = v.slice(1).trim();
     if (!cmd) return;
     const dir = cwd.get();
-    return ui.openTerminal(isSmart(dir) ? homeFolder() : dir, cmd);
+    return ui.openTerminal(isSmart(dir) || isVirtual(dir) ? homeFolder() : dir, cmd);
   }
   let path = v;
   if (v.startsWith('@')) {

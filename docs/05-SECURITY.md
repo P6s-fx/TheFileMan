@@ -80,6 +80,13 @@ P6 can do three risky things at once: it browses and changes files, it runs a te
 - **Archive passwords** (A9.5) live only in memory for the one extraction they were typed for. They are never saved, never logged, never sent to the AI, and are not offered again. A wrong password writes nothing to disk; for ZipCrypto, whose header check lets about 1 in 256 wrong passwords through, P6 first decrypts the smallest entry to nowhere and stops on a checksum failure.
 - **System clipboard** (A2.6). P6 puts only file paths on the clipboard, and reads only the file-list formats. Pasted paths are checked like any other IPC argument (absolute, existing), and every copy or move still goes through `fsops` and its protected-path guard. A cut of protected paths is downgraded to a copy.
 - AI calls use HTTPS only, except `localhost` for Ollama and LM Studio.
+- **Remote connections** (A15). `remotes.json` holds only kind, host, port, user, start folder and key-file path, never a secret. The page refers to a server only by its connection id; every server path is normalised in Rust (absolute, `/`-separated, no `..`, no NUL) before use.
+  - SFTP passwords and key passphrases live in memory until P6 closes. FTP and WebDAV passwords stay in memory too, unless the user ticks "Remember it", which stores them in the OS keychain (service `p6-file-manager`, entry `remote:<id>`). Removing a server or "Forget password" deletes that entry.
+  - SFTP host keys are checked against `~/.ssh/known_hosts` and P6's own `known_hosts`. An unknown key is shown as its SHA-256 fingerprint and remembered only after the user accepts that exact fingerprint; a changed key is refused outright, with no option to continue.
+  - Plain FTP and WebDAV over http are labelled "not encrypted" in the connect dialog, the tree and Properties. WebDAV never follows redirects, so credentials are not sent to another host.
+  - Server files are opened from a per-connection cache under P6's data folder, never written back automatically. Deleting on a server asks first and says there is no Recycle Bin.
+  - Network drives (Windows): the password is handed to Windows once (`WNetAddConnection2W`) and not kept by P6. Shares are listed only after the reachability check, so a dead server cannot hang the call.
+  - Phones and cameras go through the Windows shell (`IFileOperation`), which never overwrites: clashing names get a new name.
 
 ## S7. Application hardening (Tauri)
 - **Content Security Policy:**
