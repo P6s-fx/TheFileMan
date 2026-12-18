@@ -45,7 +45,7 @@ jobs:
           URL: ${{ vars.P6U_URL }}
           TOKEN: ${{ secrets.P6U_TOKEN }}
         run: |
-          curl -fsS --fail-with-body -X PUT \
+          curl -sS --fail-with-body -X PUT \
             -H "Authorization: Bearer $TOKEN" \
             -H 'Content-Type: application/json' \
             --data-binary @release.json \
