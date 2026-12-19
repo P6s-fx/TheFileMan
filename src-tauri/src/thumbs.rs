@@ -243,7 +243,7 @@ fn make(path: &Path, px: u32) -> Option<(u32, u32, Vec<u8>)> {
     let t = img.thumbnail(px, px).to_rgba8();
     let (w, h) = t.dimensions();
     let mut bgra = t.into_raw();
-    for p in bgra.chunks_exact_mut(4) {
+    for p in bgra.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
         // Premultiply, as `encode` expects.
         let a = p[3] as u32;

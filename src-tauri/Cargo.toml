@@ -102,5 +102,7 @@ windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_UI_Shell_Comm
 tauri-plugin-single-instance = "2.5.5"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Thumbnails when the desktop has none cached (thumbs.rs); Windows uses the shell's.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 # File copy/paste with the system clipboard (A2.6). Same GTK that Tauri already links.
 gtk = "0.19"
