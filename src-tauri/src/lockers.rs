@@ -52,12 +52,12 @@ pub fn who(path: &std::path::Path) -> Vec<String> {
             continue;
         }
         let Ok(fds) = std::fs::read_dir(p.path().join("fd")) else { continue };
-        if fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|l| l == target)) {
-            if let Ok(comm) = std::fs::read_to_string(p.path().join("comm")) {
-                let name = comm.trim().to_string();
-                if !name.is_empty() && !out.contains(&name) {
-                    out.push(name);
-                }
+        if fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|l| l == target))
+            && let Ok(comm) = std::fs::read_to_string(p.path().join("comm"))
+        {
+            let name = comm.trim().to_string();
+            if !name.is_empty() && !out.contains(&name) {
+                out.push(name);
             }
         }
     }
